@@ -68,7 +68,8 @@ leave the HUD alone.
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, put back in the world through the game's own matrices, and it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
 | `PS2_ABSORPTION` | Water takes red out of light first, then green, the farther the light travels |

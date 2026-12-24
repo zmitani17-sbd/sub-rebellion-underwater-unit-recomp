@@ -45,6 +45,9 @@ PS2_MURK=25
 PS2_MURK_DISTANCE=2500
 # Shimmer: the water's moving layers bend the light slightly, more for distant things.
 PS2_SHIMMER=40
+# Reflection fill: where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before
+# (kept from frame to frame), in percent of PS2_REFLECTIONS. 0 = the screen-space mirror only.
+PS2_REFLECTION_FILL=80
 # Lens for the wide picture (Panini projection, any camera): the sides are not stretched and the middle comes a little closer; some of the
 # top and bottom is lost and the lock-on marks no longer sit exactly on far-off targets. 0 = off; try 30 to 50.
 PS2_LENS=0

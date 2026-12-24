@@ -1,0 +1,83 @@
+# Sub Rebellion: where the 2D pictures (HUD, text, menus) go in the wide picture, so they keep their 4:3 shape (ui_fit in system.cpp).
+# h: the function that takes every finished drawing packet. f: a function, its stack frame and where it keeps its return address.
+# r: what a function draws goes to the left edge (L), the right edge (R) or the middle (C), stays on its target (P), or (N) fills the
+#    wide picture when it covers the whole 4:3 one and goes to the middle otherwise. L, R and C are cut back to the 4:3 picture first.
+# p: the register with the position of the picture being drawn, for P.
+h 1083e0
+f 11a858 11a948 80 64  # Anm_DrawSprFade
+f 11a948 11aa58 96 80  # Anm_DrawSprFadeRGB
+f 11aa58 11abb8 160 144  # Anm_DrawSprExFade
+f 11abb8 11ac90 64 48  # Anm_DrawPatFade
+f 11ac90 11ad80 80 64  # Anm_DrawPatFadeRGB
+f 134220 134330 64 48  # MsgLink_Draw
+f 1db770 1db840 32 16  # MsgDraw
+f 1dc458 1dc798 256 240  # Msg_Draw
+f 1dc7c8 1dcab0 208 176  # MsgLetDraw00
+f 1dcab0 1dcaf0 32 16  # MsgLetDraw01
+f 1dcaf0 1dcb28 112 96  # MsgLetDraw02
+f 1dcb28 1dcdc8 176 160  # MsgLetDraw03
+f 1dd328 1dd578 160 144  # Win_LineBoxDraw
+f 1dd578 1dd670 176 160  # WinDraw00
+f 1dd670 1dd708 80 64  # WinDraw01Ex
+f 1dd708 1dd748 32 16  # WinDraw01
+f 1dd748 1dd7e0 48 32  # WinDraw02
+f 1ddd10 1dde40 160 144  # SprUvDraw
+f 1dded8 1ddfc0 160 144  # SprDrawSpr
+f 1ddfc0 1de1e0 224 192  # SprDrawSprScl
+f 1de1e0 1de2e8 192 176  # SprDrawSprAP
+f 1de5e0 1de6c0 176 144  # Anm_DrawSprExScl
+f 1de6c0 1de780 160 144  # Anm_DrawSprEx
+f 1de7e8 1de898 144 128  # Anm_DrawSprAP
+f 1de898 1de990 176 160  # Anm_DrawSprExAP
+f 1ded20 1ded98 32 16  # Anm_AnmDraw
+f 1ded98 1dee10 32 16  # Anm_AnmDrawScl
+f 1e4cc8 1e5010 128 112  # LifeBarDraw
+f 16c190 16c2e8 144 128  # CCPT_DrawSprite
+f 169f00 16a3b8 496 448  # CCPT_DrawRadarCursor
+r 11a858 11a948 C  # Anm_DrawSprFade
+r 11a948 11aa58 C  # Anm_DrawSprFadeRGB
+r 11aa58 11abb8 C  # Anm_DrawSprExFade
+r 11abb8 11ac90 C  # Anm_DrawPatFade
+r 11ac90 11ad80 C  # Anm_DrawPatFadeRGB
+r 134220 134330 C  # MsgLink_Draw
+r 1db770 1db840 C  # MsgDraw
+r 1dc458 1dc798 C  # Msg_Draw
+r 1dc7c8 1dcab0 C  # MsgLetDraw00
+r 1dcab0 1dcaf0 C  # MsgLetDraw01
+r 1dcaf0 1dcb28 C  # MsgLetDraw02
+r 1dcb28 1dcdc8 C  # MsgLetDraw03
+r 1dd328 1dd578 C  # Win_LineBoxDraw
+r 1dd578 1dd670 C  # WinDraw00
+r 1dd670 1dd708 C  # WinDraw01Ex
+r 1dd708 1dd748 C  # WinDraw01
+r 1dd748 1dd7e0 C  # WinDraw02
+r 1ddd10 1dde40 C  # SprUvDraw
+r 1dded8 1ddfc0 C  # SprDrawSpr
+r 1ddfc0 1de1e0 C  # SprDrawSprScl
+r 1de1e0 1de2e8 C  # SprDrawSprAP
+r 1de5e0 1de6c0 C  # Anm_DrawSprExScl
+r 1de6c0 1de780 C  # Anm_DrawSprEx
+r 1de7e8 1de898 C  # Anm_DrawSprAP
+r 1de898 1de990 C  # Anm_DrawSprExAP
+r 1ded20 1ded98 C  # Anm_AnmDraw
+r 1ded98 1dee10 C  # Anm_AnmDrawScl
+r 1e4cc8 1e5010 C  # LifeBarDraw
+r 16a670 16a858 L  # CCPT_DrawWeaponInfo
+r 16ae00 16b0c8 L  # CCPT_DrawTorpedoStatus
+r 16bc80 16bef0 L  # CCPT_DrawEnemyInfo
+r 169608 169f00 R  # CCPT_DrawRadar
+r 16b2b0 16b820 R  # CCPT_DrawDistantTargetDirection
+r 16a858 16ab08 R  # CCPT_DrawDepthMeter
+r 16ab08 16ae00 R  # CCPT_DrawSpeedMeter
+r 16a3b8 16a670 R  # CCPT_DrawLifeBar
+r 139500 139780 P  # CPLY_DrawReticle
+r 166860 166d20 P  # CCTBL_DrawFunction
+r 16b820 16bb38 P  # CCPT_DrawTargetCursor
+r 124d20 124df0 N  # LoadNoize_Draw
+r 11dcf0 11dd50 N  # MapNoize_Draw
+r 11dbb0 11dc18 N  # NoizeEffect_Draw
+r 16bef0 16c190 C  # CCPT_DrawGuidedObjects
+r 16f410 16fc40 C  # CPSE_DrawFunction
+r 16927c 169284 L  # the last part of CCPT_DrawEnemyInfo, which returns straight to CCPT_DrawFunction
+p 1dded8 1ddfc0 30
+p 1de5e0 1de6c0 22

@@ -1,0 +1,3421 @@
+diff --git a/cmake/pcsx2-gs.cmake b/cmake/pcsx2-gs.cmake
+index 508ef0c..ea8e2a3 100644
+--- a/cmake/pcsx2-gs.cmake
++++ b/cmake/pcsx2-gs.cmake
+@@ -115,7 +115,7 @@ set(GSP_SOURCES
+     GS/Renderers/SW/GSTextureCacheSW.cpp)
+ set(GSP_SHADERS shaders/common/ffx_a.h shaders/common/ffx_cas.h)
+ if(WIN32)
+-    foreach(name cas.hlsl convert.fx imgui.fx interlace.fx merge.fx present.fx shadeboost.fx tfx.fx)
++    foreach(name cas.hlsl convert.fx imgui.fx interlace.fx merge.fx present.fx scenelight.fx shadeboost.fx tfx.fx)
+         list(APPEND GSP_SHADERS shaders/dx11/${name})
+     endforeach()
+     list(APPEND GSP_SOURCES
+@@ -124,7 +124,7 @@ if(WIN32)
+         GS/Renderers/DX12/D3D12StreamBuffer.cpp GS/Renderers/DX12/GSDevice12.cpp GS/Renderers/DX12/GSTexture12.cpp)
+ endif()
+ if(PS2_GS_PCSX2_VULKAN)
+-    foreach(name cas.glsl convert.glsl imgui.glsl interlace.glsl merge.glsl present.glsl shadeboost.glsl tfx.glsl)
++    foreach(name cas.glsl convert.glsl imgui.glsl interlace.glsl merge.glsl present.glsl scenelight.glsl shadeboost.glsl tfx.glsl)
+         list(APPEND GSP_SHADERS shaders/vulkan/${name})
+     endforeach()
+     list(APPEND GSP_SOURCES
+diff --git a/host/main.cpp b/host/main.cpp
+index aa35f18..d2b6f3c 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -5,6 +5,7 @@
+ #include "ps2/hide_home.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
++#include "ps2/video.hpp"
+ #include "ps2/ee_live.hpp"
+ #include "ps2/iop_live.hpp"
+ #include "ps2/vu_live.hpp"
+@@ -949,6 +950,16 @@ int main(int argc, char **argv) {
+         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+         else return usage();
+     }
++    // The game's own widescreen list, next to keys.ini, for a start without --widescreen-patches (the app's Play button).
++    if (ps2::g_options.wide_patches.empty())
++        if (const std::string list = ps2::quick_folder("widescreen.txt"); !list.empty() && ps2::load_widescreen_patches(list))
++            std::fprintf(stderr, "[wide] %zu lines from widescreen.txt, wide picture %.3f\n", ps2::g_options.wide_patches.size(), static_cast<double>(ps2::wide_aspect()));
++    // ui.txt next to keys.ini: the HUD, text and menus keep their 4:3 shape in a wide picture (PS2_UI_FIT=0 leaves them stretched)
++    if (const std::string list = ps2::os::env("PS2_UI_FIT") == "0" ? std::string() : ps2::quick_folder("ui.txt"); !list.empty() && ps2::load_ui_list(list))
++        std::fprintf(stderr, "[wide] ui.txt: text and HUD keep their shape in the wide picture\n");
++    // scene.txt next to keys.ini: the game's camera and sun, for the renderer's lighting effects (PS2_SHADOWS, PS2_GODRAYS)
++    if (const std::string list = ps2::quick_folder("scene.txt"); !list.empty() && ps2::load_scene_list(list))
++        std::fprintf(stderr, "[scene] scene.txt: the camera and sun go to the renderer\n");
+     // A 16:9 picture that comes with a patch list but with no words of its own to switch is built into the game (Options::widescreen_built).
+     ps2::g_options.widescreen_built = ps2::g_options.widescreen && patches_given && ps2::g_options.wide_patches.empty();
+     if (ps2::g_options.widescreen_built) std::fprintf(stderr, "[wide] the 16:9 picture comes with this game's patches: the widescreen switch is off\n");
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 0450189..fa271cd 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -1,4 +1,5 @@
+ #include "quickmenu.hpp"
++#include "ps2/video.hpp"
+ 
+ #include <algorithm>
+ #include <cstring>
+@@ -244,7 +245,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed, bool usable) {
+     }
+     case Command::widescreen:
+         if (v.widescreen_built) return "Widescreen: 16:9 (built into this game)";
+-        return std::string("Widescreen:  < ") + (v.widescreen ? "16:9" : "4:3") + " >";
++        return std::string("Widescreen:  < ") + (v.widescreen ? ps2::wide_aspect() > 2.0f ? "21:9" : "16:9" : "4:3") + " >";
+     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+     case Command::sound: return v.mute ? "Sound: muted" : "Sound: volume " + std::to_string(v.volume) + "%";
+     case Command::keys: return "Show keys";
+diff --git a/host/window.cpp b/host/window.cpp
+index 735efdf..ac44136 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -2041,7 +2041,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+             g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
+         }
+         tex_wide = ps2::g_options.widescreen;  // the quick menu can switch it while the game runs
+-        SDL_RenderSetLogicalSize(g_renderer, static_cast<int>(w), static_cast<int>(w) * (tex_wide ? 9 : 3) / (tex_wide ? 16 : 4));
++        SDL_RenderSetLogicalSize(g_renderer, static_cast<int>(w), static_cast<int>(static_cast<float>(w) / (tex_wide ? ps2::wide_aspect() : 4.0f / 3.0f)));
+         g_tex_w = w;
+         g_tex_h = h;
+     }
+@@ -2630,7 +2630,7 @@ bool open_window(bool fullscreen) {
+     if (hidden) flags |= SDL_WINDOW_HIDDEN;
+     g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
+     const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
+-    g_window = SDL_CreateWindow(initial_title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960, 720, flags);
++    g_window = SDL_CreateWindow(initial_title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, static_cast<int>(720.0f * (ps2::g_options.widescreen ? ps2::wide_aspect() : 4.0f / 3.0f)), 720, flags);
+     if (!g_window) {
+         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
+         return false;
+diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
+new file mode 100644
+index 0000000..8e8aedc
+--- /dev/null
++++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
+@@ -0,0 +1,576 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// ps2-native-recomp: lighting for the 3D picture of a frame (GSRendererHW.cpp, DoSceneLighting), for Direct3D 11 and 12: the same as
++// vulkan/scenelight.glsl, which explains each pass, converted from it line for line.
++
++Texture2D Texture : register(t0);
++Texture2D Colour : register(t1);
++SamplerState Sampler : register(s0);
++
++cbuffer cb0 : register(b0)
++{
++	float4 p0;
++	float4 p1;
++	float4 p2;
++	float4 p3;
++	float4 p4;
++	float4 p5;
++	float4 p6;
++	float4 p7;
++};
++
++struct PS_INPUT
++{
++	float4 p : SV_Position;
++	float2 t : TEXCOORD0;
++};
++
++static float2 g_tex;
++static float2 g_pixel;
++
++float2 depth_size_inv()
++{
++	uint w, h;
++	Texture.GetDimensions(w, h);
++	return 1.0 / float2(w, h);
++}
++// debug views: 1 depth, 2 grid on the sun's plane, 3 sunlit side, 4 shadow, 5 shafts, 6 reflection
++
++
++static const float kShaftDecay = 0.91;
++static const float kShaftReach = 0.8;
++
++float2 depth_texel()
++{
++	return depth_size_inv();
++}
++
++float depth_at(float2 uv)
++{
++	return Texture.SampleLevel(Sampler, uv, 0).r;
++}
++
++float3 colour_at(float2 uv)
++{
++	return Colour.SampleLevel(Sampler, uv, 0).rgb;
++}
++
++float view_z(float d)
++{
++	return p1.w / max(d - p1.z, 1.0e-12);
++}
++
++float2 to_ndc(float2 uv)
++{
++	return uv * p2.xz + p2.yw;
++}
++
++float3 view_pos(float2 uv, float d)
++{
++	float z = view_z(d);
++	float2 n = to_ndc(uv);
++	return float3(n.x * z / p3.x, n.y * z / p3.y, z);
++}
++
++float2 to_uv(float3 v)
++{
++	float2 n = float2(p3.x * v.x, p3.y * v.y) / v.z;
++	return (n - p2.yw) / p2.xz;
++}
++
++bool on_screen(float2 uv)
++{
++	return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
++}
++
++float hash(float2 p)
++{
++	return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
++}
++
++// interleaved gradient noise: a fine, even dither for the walks' starting points
++float dither(float2 pixel)
++{
++	return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
++}
++
++float value_noise(float2 p)
++{
++	float2 i = floor(p);
++	float2 f = frac(p);
++	f = f * f * (3.0 - 2.0 * f);
++	float a = hash(i);
++	float b = hash(i + float2(1.0, 0.0));
++	float c = hash(i + float2(0.0, 1.0));
++	float e = hash(i + float2(1.0, 1.0));
++	return lerp(lerp(a, b, f.x), lerp(c, e, f.x), f.y);
++}
++
++float luma(float3 c)
++{
++	return dot(c, float3(0.299, 0.587, 0.114));
++}
++
++float3 fog_colour()
++{
++	float v = p3.w;
++	float r = fmod(v, 256.0);
++	float g = fmod(floor(v / 256.0), 256.0);
++	float b = floor(v / 65536.0);
++	return float3(r, g, b) / 255.0;
++}
++
++// The world's down direction in the camera's frame, from the sun's direction and the second axis across it (which lie in one plane with
++// it): down = sun * sun.y - |sun x down| * axis2.
++float3 world_down()
++{
++	float ly = p4.w;
++	float3 e2 = normalize(p6.xyz);
++	return p4.xyz * ly - sqrt(max(1.0 - ly * ly, 0.0)) * e2;
++}
++
++// Ambient occlusion: samples in opposite pairs; a pair whose mean lies in front of this point is a crease or corner, a sloping floor
++// balances out. A sample far in front (an object passing by) does not count, to avoid halos.
++float occlusion(float d)
++{
++	float radius = p0.y * clamp(d * 4096.0, 0.5, 4.0);
++	float noise = dither(g_pixel);
++	float cover = 0.0;
++	[loop] for (int i = 0; i < 8; i++)
++	{
++		float angle = (float(i) + noise) * 2.3999632;
++		float2 offset = float2(cos(angle), sin(angle)) * radius * sqrt((float(i) + 0.5) / 8.0) * depth_texel();
++		float a = depth_at(g_tex + offset);
++		float b = depth_at(g_tex - offset);
++		if (a <= 0.0 || b <= 0.0)
++			continue;
++		float crease = (0.5 * (a + b) - d) / d;
++		float nearest = max(a, b) / d - 1.0;
++		cover += smoothstep(0.003, 0.03, crease) * (1.0 - smoothstep(0.15, 0.4, nearest));
++	}
++	return cover / 8.0;
++}
++
++// Shadow: a walk from this point toward the sun; where the walk passes behind something drawn (within a thickness that grows with the
++// distance), that thing is between this point and the sun. Nearer blockers give darker shadow. A side turned away from the sun is left
++// to the game's own lighting (facing: how much this side faces the sun).
++float shadow(float d, float facing)
++{
++	if (facing <= 0.0)
++		return 0.0;
++	float3 p = view_pos(g_tex, d);
++	float3 l = p4.xyz;
++	float noise = dither(g_pixel + float2(7.0, 3.0));
++	float blocked = 0.0;
++	[loop] for (int i = 0; i < 16; i++)
++	{
++		float f = (float(i) + noise) / 16.0;
++		float t = floor(p3.z) * f * f + 0.01 * p.z + 1.0;
++		float3 q = p + l * t;
++		if (q.z < 10.0)
++			break;
++		float2 uv = to_uv(q);
++		if (!on_screen(uv))
++			break;
++		float ds = depth_at(uv);
++		if (ds <= 0.0)
++			continue;
++		float behind = q.z - view_z(ds);
++		if (behind > 0.004 * q.z && behind < 25.0 + 0.6 * t)
++			blocked = max(blocked, 1.0 - f * f);
++	}
++	return blocked * smoothstep(0.0, 0.25, facing);
++}
++
++// Light shafts: light scattered by the water toward the camera, strongest looking toward the sun. Along the screen line toward the sun
++// (or away from the point opposite it, when it is behind the camera) open water lets the light through, as bright as the surface is
++// there, and things drawn block it, so buildings and rocks cast shafts of shadow through the water; the waves of the surface break the
++// light into columns along the sunlight, fixed in the world.
++float3 shafts(float d, float seconds)
++{
++	float3 l = p4.xyz;
++	float2 n = to_ndc(g_tex);
++	float3 v = normalize(float3(n.x / p3.x, n.y / p3.y, 1.0));
++	float z = d > 0.0 ? view_z(d) : 1.0e6;
++	float noise = dither(g_pixel + float2(3.0, 11.0));
++
++	float open = 1.0;
++	float2 dir = float2(p3.x * l.x, p3.y * l.y) - n * l.z;
++	float len = length(dir);
++	if (len > 1.0e-6)
++	{
++		dir /= len;
++		float reach = kShaftReach;
++		if (l.z > 0.0)
++			reach = min(reach, length(float2(p3.x * l.x, p3.y * l.y) / l.z - n));
++		float2 step_uv = dir * (reach / 16.0) / p2.xz;
++		float2 uv = g_tex + step_uv * noise;
++		float sum = 0.0;
++		float weights = 0.0;
++		float w = 1.0;
++		[loop] for (int i = 0; i < 16; i++)
++		{
++			uv += step_uv;
++			float m = 1.0;
++			if (on_screen(uv))
++			{
++				float ds = depth_at(uv);
++				if (ds > 0.0)
++					m = 1.0 - smoothstep(-17.5, -15.0, log2(ds));
++				else
++					m = clamp(0.35 + 1.3 * luma(colour_at(uv)), 0.0, 1.5);
++			}
++			sum += m * w;
++			weights += w;
++			w *= kShaftDecay;
++		}
++		open = sum / weights;
++	}
++
++	float columns = 1.0;
++	if (p7.w > 0.0)
++	{
++		float s = 0.0;
++		float c = 0.0;
++		[loop] for (int k = 0; k < 3; k++)
++		{
++			float dist = 120.0 * exp2(float(k) * 1.3) * (1.0 + 0.3 * noise);
++			if (dist * v.z > z)
++				break;
++			float3 x = v * dist;
++			float2 q = float2(p5.w + dot(x, p5.xyz), p6.w + dot(x, p6.xyz));
++			float a = value_noise(q + float2(seconds * 0.05, 0.0));
++			float b = value_noise(q * 2.3 + float2(0.0, seconds * 0.08));
++			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35);
++			c += 1.0;
++		}
++		if (c > 0.0)
++			columns = lerp(1.0, 2.0 * s / c, p7.w);
++	}
++
++	float scatter = 1.0 - exp(-z / 1500.0);
++	float phase = 0.2 + 0.8 * pow(max(dot(v, l), 0.0), 3.0);
++	float3 tint = lerp(fog_colour(), ((float3)(1.0)), 0.5);
++	return tint * (p1.y * phase * scatter * open * columns);
++}
++
++// The surface seen from below: past the critical angle (about 49 degrees from straight up) it is a mirror. Where nothing is drawn and
++// the view goes up to the surface (the game draws the surface without depth), the reflected ray is walked back down through the
++// picture's depth, and what it meets (the seabed, buildings, the sub) is mirrored there, rippled by the surface's own pattern and
++// fading with the distance the light travels.
++float3 reflection(float d, out float amount)
++{
++	amount = 0.0;
++	if (p7.y <= 0.0 || d > 0.0 || p7.z <= 0.0)
++		return ((float3)(0.0));
++	float2 n = to_ndc(g_tex);
++	float3 v = normalize(float3(n.x / p3.x, n.y / p3.y, 1.0));
++	float3 down = world_down();
++	float vy = dot(v, down);
++	if (vy > -0.03)
++		return ((float3)(0.0));
++	float t = p7.z / -vy;
++	if (t > 9000.0)
++		return ((float3)(0.0));
++	float mirror = 1.0 - smoothstep(0.55, 0.75, -vy);
++	if (mirror <= 0.0)
++		return ((float3)(0.0));
++	float3 s = v * t;
++	float3 r = v - 2.0 * vy * down;
++
++	// ripples: the slope of the surface's own brightness bends the mirror
++	float2 texel = depth_texel() * 2.0;
++	float2 slope = float2(luma(colour_at(g_tex + float2(texel.x, 0.0))) - luma(colour_at(g_tex - float2(texel.x, 0.0))),
++		luma(colour_at(g_tex + float2(0.0, texel.y))) - luma(colour_at(g_tex - float2(0.0, texel.y))));
++
++	float noise = dither(g_pixel + float2(5.0, 17.0));
++	float2 hit = ((float2)(-1.0));
++	float travel = 0.0;
++	[loop] for (int i = 0; i < 16; i++)
++	{
++		float f = (float(i) + noise) / 16.0;
++		float tt = 4000.0 * f * f + 5.0;
++		float3 q = s + r * tt;
++		if (q.z < 10.0)
++			break;
++		float2 uv = to_uv(q);
++		if (!on_screen(uv))
++			continue;
++		float ds = depth_at(uv);
++		if (ds <= 0.0)
++			continue;
++		float behind = q.z - view_z(ds);
++		if (behind > 0.0 && behind < 40.0 + 0.15 * tt)
++		{
++			hit = uv;
++			travel = t + tt;
++			break;
++		}
++	}
++	if (hit.x < 0.0)
++		return ((float3)(0.0));
++	hit = clamp(hit + slope * 0.03, ((float2)(0.0)), ((float2)(1.0)));
++	float2 edge = min(hit, 1.0 - hit);
++	float border = smoothstep(0.0, 0.08, min(edge.x, edge.y));
++	amount = p7.y * mirror * border * exp(-travel / 5000.0);
++	return colour_at(hit);
++}
++
++// The surface's direction from the depth a few pixels around (wider than one pixel, so the facets of a curved hull blend), each way taking
++// the side whose depth is nearer this point's, so an object's edge does not bend it.
++float3 smooth_normal(float3 here)
++{
++	float2 r = depth_texel() * max(p0.y * 0.4, 1.0);
++	float3 xp = view_pos(g_tex + float2(r.x, 0.0), depth_at(g_tex + float2(r.x, 0.0)));
++	float3 xm = view_pos(g_tex - float2(r.x, 0.0), depth_at(g_tex - float2(r.x, 0.0)));
++	float3 yp = view_pos(g_tex + float2(0.0, r.y), depth_at(g_tex + float2(0.0, r.y)));
++	float3 ym = view_pos(g_tex - float2(0.0, r.y), depth_at(g_tex - float2(0.0, r.y)));
++	float3 dx = abs(xp.z - here.z) < abs(here.z - xm.z) ? xp - here : here - xm;
++	float3 dy = abs(yp.z - here.z) < abs(here.z - ym.z) ? yp - here : here - ym;
++	float3 n = normalize(cross(dx, dy));
++	return dot(n, here) > 0.0 ? -n : n;
++}
++
++// Glint: the sun's highlight on nearby things where they face it (the sub, enemies, close buildings), none in shadow.
++float3 glint(float3 here, float lit)
++{
++	float3 n = smooth_normal(here);
++	float3 l = p4.xyz;
++	float ndl = dot(n, l);
++	if (ndl <= 0.0)
++		return ((float3)(0.0));
++	float3 v = -normalize(here);
++	float3 h = normalize(l + v);
++	float ndh = max(dot(n, h), 0.0);
++	float spec = min(pow(ndh, 20.0) * 0.55 + pow(ndh, 4.0) * 0.05, 0.45);
++	float near = 1.0 - smoothstep(250.0, 900.0, here.z);
++	// a sheen of the surface's own colour, whiter at its brightest
++	float3 c = colour_at(g_tex);
++	float3 sheen = lerp(c / max(luma(c), 0.08) * 0.7, float3(1.0, 0.98, 0.92), 0.45 + 0.5 * spec);
++	return sheen * (p0.z * spec * near * lit * smoothstep(0.0, 0.2, ndl));
++}
++
++// Light ripples in shadow (PS2_CAUSTICS): the game's ripples are light the waves focus, so none reach a place in shadow. They are brighter
++// than what lies around them, so in shadow a pixel is brought down toward the brightness around it (dark detail stays). Returns the
++// factor to multiply by.
++float ripples_in_shadow(float blocked)
++{
++	float3 c = colour_at(g_tex);
++	float2 r = depth_texel() * max(p0.y * 0.75, 1.0);
++	float3 around = colour_at(g_tex + float2(r.x, 0.0)) + colour_at(g_tex - float2(r.x, 0.0)) + colour_at(g_tex + float2(0.0, r.y)) +
++		colour_at(g_tex - float2(0.0, r.y)) + colour_at(g_tex + r) + colour_at(g_tex - r) + colour_at(g_tex + float2(r.x, -r.y)) +
++		colour_at(g_tex + float2(-r.x, r.y));
++	float here = luma(c);
++	float level = luma(around) / 8.0;
++	if (here <= level || here <= 0.0)
++		return 1.0;
++	return lerp(1.0, level / here, blocked * frac(p3.z));
++}
++
++// Water colour: things deeper than the camera darker, shallower ones brighter, distant ones shifted toward the water's hue (keeping
++// their brightness), on top of the game's fog; open water brighter looking up, darker looking down. Adds to light, multiplies shade.
++void water_colour(float d, float3 here, inout float3 light, inout float shade)
++{
++	float3 c = colour_at(g_tex);
++	float3 down = world_down();
++	float k = p0.w;
++	// open water (and things lost in the fog, which blend into it): by the way the view looks, as if far away
++	float2 n = to_ndc(g_tex);
++	float3 v = normalize(float3(n.x / p3.x, n.y / p3.y, 1.0));
++	float level = 1.0 - 0.15 * dot(v, down);
++	float far = 0.3;
++	if (d > 0.0)
++	{
++		float seen = smoothstep(-16.5, -14.0, log2(d));
++		level = lerp(level, clamp(exp(-dot(here, down) / 1000.0), 0.55, 1.35), seen);
++		far = lerp(far, 0.5 * (1.0 - exp(-length(here) / 2500.0)), seen);
++	}
++	float3 fog = fog_colour();
++	float3 hue = fog / max(luma(fog), 0.05) * 0.9;
++	light += c * (max(level - 1.0, 0.0) * k);
++	light += hue * (luma(c) * far * k);
++	shade *= lerp(1.0, min(level, 1.0), k) * (1.0 - far * k);
++}
++
++float4 ps_effects(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	float d = depth_at(g_tex);
++	int debug = int(floor(p7.x / 1000.0));
++	float seconds = fmod(p7.x, 1000.0);
++	if (debug == 1)
++	{
++		float v = d > 0.0 ? clamp(-log2(d) / 32.0, 0.0, 1.0) : 0.0;
++		return float4(v, v, v, 0.0);
++	}
++
++	// the side of the surface here that faces the sun, from the depth of the neighbouring pixels
++	float3 here = view_pos(g_tex, max(d, 1.0e-30));
++	float3 nrm = normalize(cross(ddx(here), ddy(here)));
++	float facing = dot(nrm, here) > 0.0 ? -dot(nrm, p4.xyz) : dot(nrm, p4.xyz);
++	float fade = d > 0.0 ? smoothstep(-16.0, -13.5, log2(d)) : 0.0;
++
++	if (debug == 2 || debug == 3)
++	{
++		float3 c = ((float3)(0.0));
++		if (d > 0.0)
++			c = debug == 2 ? float3(frac(float2(p5.w + dot(here, p5.xyz), p6.w + dot(here, p6.xyz))), 0.0) : ((float3)(max(facing, 0.0)));
++		return float4(c, 0.0);
++	}
++
++	float blocked = 0.0;
++	bool ripples = frac(p3.z) > 0.0 && p1.x > 0.0;
++	if (fade > 0.0 && (p1.x > 0.0 || p0.z > 0.0 || ripples || debug == 4))
++		blocked = shadow(d, facing);
++	if (debug == 4)
++	{
++		float s = 1.0 - fade * blocked;
++		return float4(s, s, s, 0.0);
++	}
++	if (debug == 5)
++	{
++		return float4(shafts(d, seconds), 0.0);
++	}
++	if (debug == 6)
++	{
++		float amount;
++		float3 c = reflection(d, amount);
++		return float4(c * amount, 0.0);
++	}
++
++	float shade = 1.0;
++	float3 light = ((float3)(0.0));
++	if (fade > 0.0)
++	{
++		if (p0.x > 0.0)
++			shade -= p0.x * fade * occlusion(d);
++		if (p1.x > 0.0)
++			shade *= 1.0 - p1.x * fade * blocked;
++		if (p0.z > 0.0)
++			light += glint(here, 1.0 - blocked) * fade;
++		if (ripples && blocked > 0.0)
++			shade *= ripples_in_shadow(blocked * fade);
++	}
++	if (debug == 7)
++	{
++		return float4(light, 0.0);
++	}
++	if (p0.w > 0.0)
++		water_colour(d, here, light, shade);
++	if (p1.y > 0.0)
++		light += shafts(d, seconds);
++	float amount;
++	float3 mirrored = reflection(d, amount);
++	return float4(light + mirrored * amount, shade * (1.0 - amount));
++}
++
++// ps_composite: samp0 the effects (at their own size, filtered), samp1 the depth (read whole pixels). p0: one effects pixel in texture
++// units (x, y), the depth texture's size; p1.x: the smoothing's reach in effects pixels. Output: colour added, alpha multiplies.
++float4 ps_composite(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	int2 size = ((int2)(p0.zw));
++	float d = Colour.Load(int3(clamp(((int2)(g_tex * p0.zw)), ((int2)(0)), size - 1), 0)).r;
++	float4 sum = ((float4)(0.0));
++	float weights = 0.0;
++	[loop] for (int y = -1; y <= 1; y++)
++	{
++		[loop] for (int x = -1; x <= 1; x++)
++		{
++			float2 uv = g_tex + float2(float(x), float(y)) * p0.xy * p1.x;
++			float dt = Colour.Load(int3(clamp(((int2)(uv * p0.zw)), ((int2)(0)), size - 1), 0)).r;
++			float same = d > 0.0 && dt > 0.0 ? exp(-abs(dt - d) / (d * 0.02)) : (d <= 0.0 && dt <= 0.0 ? 1.0 : 0.02);
++			float w = (x == 0 && y == 0 ? 1.0 : (x == 0 || y == 0 ? 0.6 : 0.36)) * same;
++			sum += Texture.SampleLevel(Sampler, uv, 0) * w;
++			weights += w;
++		}
++	}
++	return sum / max(weights, 1.0e-4);
++}
++
++// ps_bright: samp0 a picture; p0: one of its pixels (x, y), the brightness where the glow starts (0 to 1), its gain; p1.xy: how many of
++// its pixels one output pixel covers. Takes a grid of samples over that footprint, so nothing bright falls between them. With a start
++// of 0 and a gain of 1 it only makes the picture smaller.
++float4 ps_bright(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	float2 footprint = p0.xy * p1.xy;
++	float3 sum = ((float3)(0.0));
++	[loop] for (int y = 0; y < 4; y++)
++	{
++		[loop] for (int x = 0; x < 4; x++)
++		{
++			float2 uv = g_tex + (float2(float(x), float(y)) - 1.5) * footprint * 0.25;
++			float3 c = Texture.SampleLevel(Sampler, uv, 0).rgb;
++			float l = luma(c);
++			sum += c * (max(l - p0.z, 0.0) / max(l, 1.0e-4));
++		}
++	}
++	return float4(sum / 16.0 * p0.w, 1.0);
++}
++
++// ps_blur: samp0; p0.xy: one pixel along the blur's direction. Nine-tap Gaussian from five filtered reads.
++float4 ps_blur(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	float2 step1 = p0.xy * 1.3846154;
++	float2 step2 = p0.xy * 3.2307692;
++	float3 c = Texture.SampleLevel(Sampler, g_tex, 0).rgb * 0.2270270;
++	c += (Texture.SampleLevel(Sampler, g_tex + step1, 0).rgb + Texture.SampleLevel(Sampler, g_tex - step1, 0).rgb) * 0.3162162;
++	c += (Texture.SampleLevel(Sampler, g_tex + step2, 0).rgb + Texture.SampleLevel(Sampler, g_tex - step2, 0).rgb) * 0.0702703;
++	return float4(c, 1.0);
++}
++
++// ps_bloom: samp0 the blurred glow; p0.x its strength. Added to the picture.
++float4 ps_bloom(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	return float4(Texture.SampleLevel(Sampler, g_tex, 0).rgb * p0.x, 0.0);
++}
++
++// ps_lamps: samp0 the depth, samp1 the picture's colour; p0: A / 2^32, B / 2^32, px, py; p1: ndc = uv * (x, z) + (y, w); p2 to p7 three
++// lamps, each its place in the camera's frame and reach, then its colour and strength (reach 0: none). A lamp lights what lies within
++// its reach, the sides facing it most, and glows in the water along the view toward it. Added to the picture.
++float4 ps_lamps(PS_INPUT input) : SV_Target0
++{
++	g_tex = input.t;
++	g_pixel = input.p.xy;
++	float d = Texture.SampleLevel(Sampler, g_tex, 0).r;
++	float3 c = Colour.SampleLevel(Sampler, g_tex, 0).rgb;
++	float2 n = g_tex * p1.xz + p1.yw;
++	float3 v = normalize(float3(n.x / p0.z, n.y / p0.w, 1.0));
++	float z = d > 0.0 ? p0.y / max(d - p0.x, 1.0e-12) : 1.0e6;
++	float3 here = float3(n.x * z / p0.z, n.y * z / p0.w, z);
++	float3 nrm = normalize(cross(ddx(here), ddy(here)));
++	if (dot(nrm, here) > 0.0)
++		nrm = -nrm;
++	float3 add = ((float3)(0.0));
++	[loop] for (int i = 0; i < 3; i++)
++	{
++		float4 place = i == 0 ? p2 : (i == 1 ? p4 : p6);
++		float4 colour = i == 0 ? p3 : (i == 1 ? p5 : p7);
++		if (place.w <= 0.0)
++			continue;
++		float3 to = place.xyz - here;
++		float dist = length(to);
++		if (d > 0.0)
++		{
++			float near = clamp(1.0 - dist / place.w, 0.0, 1.0);
++			float side = max(dot(nrm, to / max(dist, 1.0e-3)), 0.0) * 0.75 + 0.25;
++			// not the blast's own sprite, which sits at the lamp and is bright already
++			float own = smoothstep(0.08, 0.25, dist / place.w);
++			add += c * colour.rgb * (near * near * side * own * 1.2 * colour.w);
++		}
++		float along = clamp(dot(place.xyz, v), 0.0, min(z, 1.0e5));
++		float miss = length(place.xyz - v * along);
++		add += colour.rgb * (exp(-miss * miss / (place.w * place.w * 0.1)) * 0.1 * colour.w);
++	}
++	return float4(add, 0.0);
++}
++
+diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
+new file mode 100644
+index 0000000..9fa1071
+--- /dev/null
++++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
+@@ -0,0 +1,586 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// ps2-native-recomp: lighting for the 3D picture of a frame, worked out from its depth and a copy of its colour (GSRendererHW.cpp,
++// DoSceneLighting), once a frame before the game's 2D parts. dx11/scenelight.fx is the same. The passes, each its own entry point:
++//   ps_effects    ambient occlusion (PS2_AO), shadows from the game's sun (PS2_SHADOWS, PS2_CAUSTICS), light shafts (PS2_GODRAYS), the mirror of the
++//                 water's surface seen from below (PS2_REFLECTIONS), glints of the sun on hulls (PS2_GLINTS) and the water's colour with
++//                 depth (PS2_WATER_COLOUR), into a texture of their own (at half size when the picture is large): colour to add, alpha to
++//                 multiply by
++//   ps_composite  that texture onto the picture, smoothed over its neighbours of a like depth (the effects' sampling grain goes, edges
++//                 stay)
++//   ps_bright, ps_blur, ps_bloom   the glow of bright parts (PS2_BLOOM): picked out at a small size, blurred, added to the picture
++//   ps_lamps      light from explosions and other lamps the game draws (PS2_LAMPS) on what is near them and in the water, added
++//
++// PCSX2 keeps PS2 depth as Z / 2^32, larger is nearer. The game's matrices (scene.txt) give Z = A + B / z for a point z in front of the
++// camera, and the screen position of a point (x, y, z) in the camera's frame is (px x / z, py y / z) in the projection's units (ndc).
++
++//#version 420 // Keep it for editor detection
++
++#ifdef VERTEX_SHADER
++
++layout(location = 0) in vec4 a_pos;
++layout(location = 1) in vec2 a_tex;
++
++layout(location = 0) out vec2 v_tex;
++
++void main()
++{
++	gl_Position = vec4(a_pos.x, -a_pos.y, a_pos.z, a_pos.w);
++	v_tex = a_tex;
++}
++
++#endif
++
++#ifdef FRAGMENT_SHADER
++
++layout(push_constant) uniform cb0
++{
++	vec4 p0; // ambient occlusion strength, its radius in pixels of the picture, glint strength, water colour strength
++	vec4 p1; // shadow strength, light shaft strength, A / 2^32, B / 2^32
++	vec4 p2; // ndc = uv * (x, z) + (y, w)
++	vec4 p3; // px, py, shadow length (the game's units, whole) + light ripple strength (the fraction), fog colour (red + green 256 + blue 65536)
++	vec4 p4; // direction toward the sun in the camera's frame, the sun's height in the world (its y, down positive)
++	vec4 p5; // first axis of the plane across the sunlight in the camera's frame (per pattern size), the camera's place on it
++	vec4 p6; // second axis, the camera's place on it
++	vec4 p7; // seconds + 1000 debug view, reflection strength, the camera's depth under the surface, surface wave streaks (0 to 1)
++};
++// debug views: 1 depth, 2 grid on the sun's plane, 3 sunlit side, 4 shadow, 5 shafts, 6 reflection
++
++// ps_effects: samp0 the depth, samp1 the picture's colour before this pass. The other passes say what theirs are.
++layout(set = 0, binding = 0) uniform sampler2D samp0;
++layout(set = 0, binding = 1) uniform sampler2D samp1;
++layout(location = 0) in vec2 v_tex;
++layout(location = 0) out vec4 o_col0;
++
++const float kShaftDecay = 0.91;
++const float kShaftReach = 0.8;
++
++vec2 depth_texel()
++{
++	return 1.0 / vec2(textureSize(samp0, 0));
++}
++
++float depth_at(vec2 uv)
++{
++	return textureLod(samp0, uv, 0.0).r;
++}
++
++vec3 colour_at(vec2 uv)
++{
++	return textureLod(samp1, uv, 0.0).rgb;
++}
++
++float view_z(float d)
++{
++	return p1.w / max(d - p1.z, 1.0e-12);
++}
++
++vec2 to_ndc(vec2 uv)
++{
++	return uv * p2.xz + p2.yw;
++}
++
++vec3 view_pos(vec2 uv, float d)
++{
++	float z = view_z(d);
++	vec2 n = to_ndc(uv);
++	return vec3(n.x * z / p3.x, n.y * z / p3.y, z);
++}
++
++vec2 to_uv(vec3 v)
++{
++	vec2 n = vec2(p3.x * v.x, p3.y * v.y) / v.z;
++	return (n - p2.yw) / p2.xz;
++}
++
++bool on_screen(vec2 uv)
++{
++	return uv.x >= 0.0 && uv.y >= 0.0 && uv.x <= 1.0 && uv.y <= 1.0;
++}
++
++float hash(vec2 p)
++{
++	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
++}
++
++// interleaved gradient noise: a fine, even dither for the walks' starting points
++float dither(vec2 pixel)
++{
++	return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
++}
++
++float value_noise(vec2 p)
++{
++	vec2 i = floor(p);
++	vec2 f = fract(p);
++	f = f * f * (3.0 - 2.0 * f);
++	float a = hash(i);
++	float b = hash(i + vec2(1.0, 0.0));
++	float c = hash(i + vec2(0.0, 1.0));
++	float e = hash(i + vec2(1.0, 1.0));
++	return mix(mix(a, b, f.x), mix(c, e, f.x), f.y);
++}
++
++float luma(vec3 c)
++{
++	return dot(c, vec3(0.299, 0.587, 0.114));
++}
++
++vec3 fog_colour()
++{
++	float v = p3.w;
++	float r = mod(v, 256.0);
++	float g = mod(floor(v / 256.0), 256.0);
++	float b = floor(v / 65536.0);
++	return vec3(r, g, b) / 255.0;
++}
++
++// The world's down direction in the camera's frame, from the sun's direction and the second axis across it (which lie in one plane with
++// it): down = sun * sun.y - |sun x down| * axis2.
++vec3 world_down()
++{
++	float ly = p4.w;
++	vec3 e2 = normalize(p6.xyz);
++	return p4.xyz * ly - sqrt(max(1.0 - ly * ly, 0.0)) * e2;
++}
++
++// Ambient occlusion: samples in opposite pairs; a pair whose mean lies in front of this point is a crease or corner, a sloping floor
++// balances out. A sample far in front (an object passing by) does not count, to avoid halos.
++float occlusion(float d)
++{
++	float radius = p0.y * clamp(d * 4096.0, 0.5, 4.0);
++	float noise = dither(gl_FragCoord.xy);
++	float cover = 0.0;
++	for (int i = 0; i < 8; i++)
++	{
++		float angle = (float(i) + noise) * 2.3999632;
++		vec2 offset = vec2(cos(angle), sin(angle)) * radius * sqrt((float(i) + 0.5) / 8.0) * depth_texel();
++		float a = depth_at(v_tex + offset);
++		float b = depth_at(v_tex - offset);
++		if (a <= 0.0 || b <= 0.0)
++			continue;
++		float crease = (0.5 * (a + b) - d) / d;
++		float nearest = max(a, b) / d - 1.0;
++		cover += smoothstep(0.003, 0.03, crease) * (1.0 - smoothstep(0.15, 0.4, nearest));
++	}
++	return cover / 8.0;
++}
++
++// Shadow: a walk from this point toward the sun; where the walk passes behind something drawn (within a thickness that grows with the
++// distance), that thing is between this point and the sun. Nearer blockers give darker shadow. A side turned away from the sun is left
++// to the game's own lighting (facing: how much this side faces the sun).
++float shadow(float d, float facing)
++{
++	if (facing <= 0.0)
++		return 0.0;
++	vec3 p = view_pos(v_tex, d);
++	vec3 l = p4.xyz;
++	float noise = dither(gl_FragCoord.xy + vec2(7.0, 3.0));
++	float blocked = 0.0;
++	for (int i = 0; i < 16; i++)
++	{
++		float f = (float(i) + noise) / 16.0;
++		float t = floor(p3.z) * f * f + 0.01 * p.z + 1.0;
++		vec3 q = p + l * t;
++		if (q.z < 10.0)
++			break;
++		vec2 uv = to_uv(q);
++		if (!on_screen(uv))
++			break;
++		float ds = depth_at(uv);
++		if (ds <= 0.0)
++			continue;
++		float behind = q.z - view_z(ds);
++		if (behind > 0.004 * q.z && behind < 25.0 + 0.6 * t)
++			blocked = max(blocked, 1.0 - f * f);
++	}
++	return blocked * smoothstep(0.0, 0.25, facing);
++}
++
++// Light shafts: light scattered by the water toward the camera, strongest looking toward the sun. Along the screen line toward the sun
++// (or away from the point opposite it, when it is behind the camera) open water lets the light through, as bright as the surface is
++// there, and things drawn block it, so buildings and rocks cast shafts of shadow through the water; the waves of the surface break the
++// light into columns along the sunlight, fixed in the world.
++vec3 shafts(float d, float seconds)
++{
++	vec3 l = p4.xyz;
++	vec2 n = to_ndc(v_tex);
++	vec3 v = normalize(vec3(n.x / p3.x, n.y / p3.y, 1.0));
++	float z = d > 0.0 ? view_z(d) : 1.0e6;
++	float noise = dither(gl_FragCoord.xy + vec2(3.0, 11.0));
++
++	float open = 1.0;
++	vec2 dir = vec2(p3.x * l.x, p3.y * l.y) - n * l.z;
++	float len = length(dir);
++	if (len > 1.0e-6)
++	{
++		dir /= len;
++		float reach = kShaftReach;
++		if (l.z > 0.0)
++			reach = min(reach, length(vec2(p3.x * l.x, p3.y * l.y) / l.z - n));
++		vec2 step_uv = dir * (reach / 16.0) / p2.xz;
++		vec2 uv = v_tex + step_uv * noise;
++		float sum = 0.0;
++		float weights = 0.0;
++		float w = 1.0;
++		for (int i = 0; i < 16; i++)
++		{
++			uv += step_uv;
++			float m = 1.0;
++			if (on_screen(uv))
++			{
++				float ds = depth_at(uv);
++				if (ds > 0.0)
++					m = 1.0 - smoothstep(-17.5, -15.0, log2(ds));
++				else
++					m = clamp(0.35 + 1.3 * luma(colour_at(uv)), 0.0, 1.5);
++			}
++			sum += m * w;
++			weights += w;
++			w *= kShaftDecay;
++		}
++		open = sum / weights;
++	}
++
++	float columns = 1.0;
++	if (p7.w > 0.0)
++	{
++		float s = 0.0;
++		float c = 0.0;
++		for (int k = 0; k < 3; k++)
++		{
++			float dist = 120.0 * exp2(float(k) * 1.3) * (1.0 + 0.3 * noise);
++			if (dist * v.z > z)
++				break;
++			vec3 x = v * dist;
++			vec2 q = vec2(p5.w + dot(x, p5.xyz), p6.w + dot(x, p6.xyz));
++			float a = value_noise(q + vec2(seconds * 0.05, 0.0));
++			float b = value_noise(q * 2.3 + vec2(0.0, seconds * 0.08));
++			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35);
++			c += 1.0;
++		}
++		if (c > 0.0)
++			columns = mix(1.0, 2.0 * s / c, p7.w);
++	}
++
++	float scatter = 1.0 - exp(-z / 1500.0);
++	float phase = 0.2 + 0.8 * pow(max(dot(v, l), 0.0), 3.0);
++	vec3 tint = mix(fog_colour(), vec3(1.0), 0.5);
++	return tint * (p1.y * phase * scatter * open * columns);
++}
++
++// The surface seen from below: past the critical angle (about 49 degrees from straight up) it is a mirror. Where nothing is drawn and
++// the view goes up to the surface (the game draws the surface without depth), the reflected ray is walked back down through the
++// picture's depth, and what it meets (the seabed, buildings, the sub) is mirrored there, rippled by the surface's own pattern and
++// fading with the distance the light travels.
++vec3 reflection(float d, out float amount)
++{
++	amount = 0.0;
++	if (p7.y <= 0.0 || d > 0.0 || p7.z <= 0.0)
++		return vec3(0.0);
++	vec2 n = to_ndc(v_tex);
++	vec3 v = normalize(vec3(n.x / p3.x, n.y / p3.y, 1.0));
++	vec3 down = world_down();
++	float vy = dot(v, down);
++	if (vy > -0.03)
++		return vec3(0.0);
++	float t = p7.z / -vy;
++	if (t > 9000.0)
++		return vec3(0.0);
++	float mirror = 1.0 - smoothstep(0.55, 0.75, -vy);
++	if (mirror <= 0.0)
++		return vec3(0.0);
++	vec3 s = v * t;
++	vec3 r = v - 2.0 * vy * down;
++
++	// ripples: the slope of the surface's own brightness bends the mirror
++	vec2 texel = depth_texel() * 2.0;
++	vec2 slope = vec2(luma(colour_at(v_tex + vec2(texel.x, 0.0))) - luma(colour_at(v_tex - vec2(texel.x, 0.0))),
++		luma(colour_at(v_tex + vec2(0.0, texel.y))) - luma(colour_at(v_tex - vec2(0.0, texel.y))));
++
++	float noise = dither(gl_FragCoord.xy + vec2(5.0, 17.0));
++	vec2 hit = vec2(-1.0);
++	float travel = 0.0;
++	for (int i = 0; i < 16; i++)
++	{
++		float f = (float(i) + noise) / 16.0;
++		float tt = 4000.0 * f * f + 5.0;
++		vec3 q = s + r * tt;
++		if (q.z < 10.0)
++			break;
++		vec2 uv = to_uv(q);
++		if (!on_screen(uv))
++			continue;
++		float ds = depth_at(uv);
++		if (ds <= 0.0)
++			continue;
++		float behind = q.z - view_z(ds);
++		if (behind > 0.0 && behind < 40.0 + 0.15 * tt)
++		{
++			hit = uv;
++			travel = t + tt;
++			break;
++		}
++	}
++	if (hit.x < 0.0)
++		return vec3(0.0);
++	hit = clamp(hit + slope * 0.03, vec2(0.0), vec2(1.0));
++	vec2 edge = min(hit, 1.0 - hit);
++	float border = smoothstep(0.0, 0.08, min(edge.x, edge.y));
++	amount = p7.y * mirror * border * exp(-travel / 5000.0);
++	return colour_at(hit);
++}
++
++// The surface's direction from the depth a few pixels around (wider than one pixel, so the facets of a curved hull blend), each way taking
++// the side whose depth is nearer this point's, so an object's edge does not bend it.
++vec3 smooth_normal(vec3 here)
++{
++	vec2 r = depth_texel() * max(p0.y * 0.4, 1.0);
++	vec3 xp = view_pos(v_tex + vec2(r.x, 0.0), depth_at(v_tex + vec2(r.x, 0.0)));
++	vec3 xm = view_pos(v_tex - vec2(r.x, 0.0), depth_at(v_tex - vec2(r.x, 0.0)));
++	vec3 yp = view_pos(v_tex + vec2(0.0, r.y), depth_at(v_tex + vec2(0.0, r.y)));
++	vec3 ym = view_pos(v_tex - vec2(0.0, r.y), depth_at(v_tex - vec2(0.0, r.y)));
++	vec3 dx = abs(xp.z - here.z) < abs(here.z - xm.z) ? xp - here : here - xm;
++	vec3 dy = abs(yp.z - here.z) < abs(here.z - ym.z) ? yp - here : here - ym;
++	vec3 n = normalize(cross(dx, dy));
++	return dot(n, here) > 0.0 ? -n : n;
++}
++
++// Glint: the sun's highlight on nearby things where they face it (the sub, enemies, close buildings), none in shadow.
++vec3 glint(vec3 here, float lit)
++{
++	vec3 n = smooth_normal(here);
++	vec3 l = p4.xyz;
++	float ndl = dot(n, l);
++	if (ndl <= 0.0)
++		return vec3(0.0);
++	vec3 v = -normalize(here);
++	vec3 h = normalize(l + v);
++	float ndh = max(dot(n, h), 0.0);
++	float spec = min(pow(ndh, 20.0) * 0.55 + pow(ndh, 4.0) * 0.05, 0.45);
++	float near = 1.0 - smoothstep(250.0, 900.0, here.z);
++	// a sheen of the surface's own colour, whiter at its brightest
++	vec3 c = colour_at(v_tex);
++	vec3 sheen = mix(c / max(luma(c), 0.08) * 0.7, vec3(1.0, 0.98, 0.92), 0.45 + 0.5 * spec);
++	return sheen * (p0.z * spec * near * lit * smoothstep(0.0, 0.2, ndl));
++}
++
++// Light ripples in shadow (PS2_CAUSTICS): the game's ripples are light the waves focus, so none reach a place in shadow. They are brighter
++// than what lies around them, so in shadow a pixel is brought down toward the brightness around it (dark detail stays). Returns the
++// factor to multiply by.
++float ripples_in_shadow(float blocked)
++{
++	vec3 c = colour_at(v_tex);
++	vec2 r = depth_texel() * max(p0.y * 0.75, 1.0);
++	vec3 around = colour_at(v_tex + vec2(r.x, 0.0)) + colour_at(v_tex - vec2(r.x, 0.0)) + colour_at(v_tex + vec2(0.0, r.y)) +
++		colour_at(v_tex - vec2(0.0, r.y)) + colour_at(v_tex + r) + colour_at(v_tex - r) + colour_at(v_tex + vec2(r.x, -r.y)) +
++		colour_at(v_tex + vec2(-r.x, r.y));
++	float here = luma(c);
++	float level = luma(around) / 8.0;
++	if (here <= level || here <= 0.0)
++		return 1.0;
++	return mix(1.0, level / here, blocked * fract(p3.z));
++}
++
++// Water colour: things deeper than the camera darker, shallower ones brighter, distant ones shifted toward the water's hue (keeping
++// their brightness), on top of the game's fog; open water brighter looking up, darker looking down. Adds to light, multiplies shade.
++void water_colour(float d, vec3 here, inout vec3 light, inout float shade)
++{
++	vec3 c = colour_at(v_tex);
++	vec3 down = world_down();
++	float k = p0.w;
++	// open water (and things lost in the fog, which blend into it): by the way the view looks, as if far away
++	vec2 n = to_ndc(v_tex);
++	vec3 v = normalize(vec3(n.x / p3.x, n.y / p3.y, 1.0));
++	float level = 1.0 - 0.15 * dot(v, down);
++	float far = 0.3;
++	if (d > 0.0)
++	{
++		float seen = smoothstep(-16.5, -14.0, log2(d));
++		level = mix(level, clamp(exp(-dot(here, down) / 1000.0), 0.55, 1.35), seen);
++		far = mix(far, 0.5 * (1.0 - exp(-length(here) / 2500.0)), seen);
++	}
++	vec3 fog = fog_colour();
++	vec3 hue = fog / max(luma(fog), 0.05) * 0.9;
++	light += c * (max(level - 1.0, 0.0) * k);
++	light += hue * (luma(c) * far * k);
++	shade *= mix(1.0, min(level, 1.0), k) * (1.0 - far * k);
++}
++
++void ps_effects()
++{
++	float d = depth_at(v_tex);
++	int debug = int(floor(p7.x / 1000.0));
++	float seconds = mod(p7.x, 1000.0);
++	if (debug == 1)
++	{
++		float v = d > 0.0 ? clamp(-log2(d) / 32.0, 0.0, 1.0) : 0.0;
++		o_col0 = vec4(v, v, v, 0.0);
++		return;
++	}
++
++	// the side of the surface here that faces the sun, from the depth of the neighbouring pixels
++	vec3 here = view_pos(v_tex, max(d, 1.0e-30));
++	vec3 nrm = normalize(cross(dFdx(here), dFdy(here)));
++	float facing = dot(nrm, here) > 0.0 ? -dot(nrm, p4.xyz) : dot(nrm, p4.xyz);
++	float fade = d > 0.0 ? smoothstep(-16.0, -13.5, log2(d)) : 0.0;
++
++	if (debug == 2 || debug == 3)
++	{
++		vec3 c = vec3(0.0);
++		if (d > 0.0)
++			c = debug == 2 ? vec3(fract(vec2(p5.w + dot(here, p5.xyz), p6.w + dot(here, p6.xyz))), 0.0) : vec3(max(facing, 0.0));
++		o_col0 = vec4(c, 0.0);
++		return;
++	}
++
++	float blocked = 0.0;
++	bool ripples = fract(p3.z) > 0.0 && p1.x > 0.0;
++	if (fade > 0.0 && (p1.x > 0.0 || p0.z > 0.0 || ripples || debug == 4))
++		blocked = shadow(d, facing);
++	if (debug == 4)
++	{
++		float s = 1.0 - fade * blocked;
++		o_col0 = vec4(s, s, s, 0.0);
++		return;
++	}
++	if (debug == 5)
++	{
++		o_col0 = vec4(shafts(d, seconds), 0.0);
++		return;
++	}
++	if (debug == 6)
++	{
++		float amount;
++		vec3 c = reflection(d, amount);
++		o_col0 = vec4(c * amount, 0.0);
++		return;
++	}
++
++	float shade = 1.0;
++	vec3 light = vec3(0.0);
++	if (fade > 0.0)
++	{
++		if (p0.x > 0.0)
++			shade -= p0.x * fade * occlusion(d);
++		if (p1.x > 0.0)
++			shade *= 1.0 - p1.x * fade * blocked;
++		if (p0.z > 0.0)
++			light += glint(here, 1.0 - blocked) * fade;
++		if (ripples && blocked > 0.0)
++			shade *= ripples_in_shadow(blocked * fade);
++	}
++	if (debug == 7)
++	{
++		o_col0 = vec4(light, 0.0);
++		return;
++	}
++	if (p0.w > 0.0)
++		water_colour(d, here, light, shade);
++	if (p1.y > 0.0)
++		light += shafts(d, seconds);
++	float amount;
++	vec3 mirrored = reflection(d, amount);
++	o_col0 = vec4(light + mirrored * amount, shade * (1.0 - amount));
++}
++
++// ps_composite: samp0 the effects (at their own size, filtered), samp1 the depth (read whole pixels). p0: one effects pixel in texture
++// units (x, y), the depth texture's size; p1.x: the smoothing's reach in effects pixels. Output: colour added, alpha multiplies.
++void ps_composite()
++{
++	ivec2 size = ivec2(p0.zw);
++	float d = texelFetch(samp1, clamp(ivec2(v_tex * p0.zw), ivec2(0), size - 1), 0).r;
++	vec4 sum = vec4(0.0);
++	float weights = 0.0;
++	for (int y = -1; y <= 1; y++)
++	{
++		for (int x = -1; x <= 1; x++)
++		{
++			vec2 uv = v_tex + vec2(float(x), float(y)) * p0.xy * p1.x;
++			float dt = texelFetch(samp1, clamp(ivec2(uv * p0.zw), ivec2(0), size - 1), 0).r;
++			float same = d > 0.0 && dt > 0.0 ? exp(-abs(dt - d) / (d * 0.02)) : (d <= 0.0 && dt <= 0.0 ? 1.0 : 0.02);
++			float w = (x == 0 && y == 0 ? 1.0 : (x == 0 || y == 0 ? 0.6 : 0.36)) * same;
++			sum += textureLod(samp0, uv, 0.0) * w;
++			weights += w;
++		}
++	}
++	o_col0 = sum / max(weights, 1.0e-4);
++}
++
++// ps_bright: samp0 a picture; p0: one of its pixels (x, y), the brightness where the glow starts (0 to 1), its gain; p1.xy: how many of
++// its pixels one output pixel covers. Takes a grid of samples over that footprint, so nothing bright falls between them. With a start
++// of 0 and a gain of 1 it only makes the picture smaller.
++void ps_bright()
++{
++	vec2 footprint = p0.xy * p1.xy;
++	vec3 sum = vec3(0.0);
++	for (int y = 0; y < 4; y++)
++	{
++		for (int x = 0; x < 4; x++)
++		{
++			vec2 uv = v_tex + (vec2(float(x), float(y)) - 1.5) * footprint * 0.25;
++			vec3 c = textureLod(samp0, uv, 0.0).rgb;
++			float l = luma(c);
++			sum += c * (max(l - p0.z, 0.0) / max(l, 1.0e-4));
++		}
++	}
++	o_col0 = vec4(sum / 16.0 * p0.w, 1.0);
++}
++
++// ps_blur: samp0; p0.xy: one pixel along the blur's direction. Nine-tap Gaussian from five filtered reads.
++void ps_blur()
++{
++	vec2 step1 = p0.xy * 1.3846154;
++	vec2 step2 = p0.xy * 3.2307692;
++	vec3 c = textureLod(samp0, v_tex, 0.0).rgb * 0.2270270;
++	c += (textureLod(samp0, v_tex + step1, 0.0).rgb + textureLod(samp0, v_tex - step1, 0.0).rgb) * 0.3162162;
++	c += (textureLod(samp0, v_tex + step2, 0.0).rgb + textureLod(samp0, v_tex - step2, 0.0).rgb) * 0.0702703;
++	o_col0 = vec4(c, 1.0);
++}
++
++// ps_bloom: samp0 the blurred glow; p0.x its strength. Added to the picture.
++void ps_bloom()
++{
++	o_col0 = vec4(textureLod(samp0, v_tex, 0.0).rgb * p0.x, 0.0);
++}
++
++// ps_lamps: samp0 the depth, samp1 the picture's colour; p0: A / 2^32, B / 2^32, px, py; p1: ndc = uv * (x, z) + (y, w); p2 to p7 three
++// lamps, each its place in the camera's frame and reach, then its colour and strength (reach 0: none). A lamp lights what lies within
++// its reach, the sides facing it most, and glows in the water along the view toward it. Added to the picture.
++void ps_lamps()
++{
++	float d = textureLod(samp0, v_tex, 0.0).r;
++	vec3 c = textureLod(samp1, v_tex, 0.0).rgb;
++	vec2 n = v_tex * p1.xz + p1.yw;
++	vec3 v = normalize(vec3(n.x / p0.z, n.y / p0.w, 1.0));
++	float z = d > 0.0 ? p0.y / max(d - p0.x, 1.0e-12) : 1.0e6;
++	vec3 here = vec3(n.x * z / p0.z, n.y * z / p0.w, z);
++	vec3 nrm = normalize(cross(dFdx(here), dFdy(here)));
++	if (dot(nrm, here) > 0.0)
++		nrm = -nrm;
++	vec3 add = vec3(0.0);
++	for (int i = 0; i < 3; i++)
++	{
++		vec4 place = i == 0 ? p2 : (i == 1 ? p4 : p6);
++		vec4 colour = i == 0 ? p3 : (i == 1 ? p5 : p7);
++		if (place.w <= 0.0)
++			continue;
++		vec3 to = place.xyz - here;
++		float dist = length(to);
++		if (d > 0.0)
++		{
++			float near = clamp(1.0 - dist / place.w, 0.0, 1.0);
++			float side = max(dot(nrm, to / max(dist, 1.0e-3)), 0.0) * 0.75 + 0.25;
++			// not the blast's own sprite, which sits at the lamp and is bright already
++			float own = smoothstep(0.08, 0.25, dist / place.w);
++			add += c * colour.rgb * (near * near * side * own * 1.2 * colour.w);
++		}
++		float along = clamp(dot(place.xyz, v), 0.0, min(z, 1.0e5));
++		float miss = length(place.xyz - v * along);
++		add += colour.rgb * (exp(-miss * miss / (place.w * place.w * 0.1)) * 0.1 * colour.w);
++	}
++	o_col0 = vec4(add, 0.0);
++}
++
++#endif
+diff --git a/pcsx2-gs/pcsx2/GS/GSState.h b/pcsx2-gs/pcsx2/GS/GSState.h
+index 5b31a59..1d1220c 100644
+--- a/pcsx2-gs/pcsx2/GS/GSState.h
++++ b/pcsx2-gs/pcsx2/GS/GSState.h
+@@ -282,6 +282,7 @@ public:
+ 	};
+ 
+ 	GIFPath m_path[4] = {};
++	const GSVertexTrace& VertexTrace() const { return m_vt; } // ps2-native-recomp: read by GSTextureCache for PS2_SHARP_TEXT
+ 	const GIFRegPRIM* PRIM = nullptr;
+ 	GSPrivRegSet* m_regs = nullptr;
+ 	GSLocalMemory m_mem;
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
+index 9ef0233..23c62c6 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
+@@ -1495,6 +1495,28 @@ protected:
+ 	virtual void DoFXAA(GSTexture* sTex, GSTexture* dTex) = 0;
+ 	virtual void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) = 0;
+ 
++public:
++	/// ps2-native-recomp: the passes of the scene lighting shader (shaders/vulkan/scenelight.glsl), which explains each one's textures
++	/// and constants. Effects, Bright and Blur replace the target's colour; Composite adds its colour to the target and multiplies the
++	/// target by its alpha; Bloom and Lamps add (red, green and blue only for those three).
++	enum class SceneLightPass : u8
++	{
++		Effects,
++		Composite,
++		Bright,
++		Blur,
++		Bloom,
++		Lamps,
++		Count
++	};
++
++	/// ps2-native-recomp (PS2_AO, PS2_SHADOWS, PS2_GODRAYS, PS2_REFLECTIONS, PS2_GLINTS, PS2_WATER_COLOUR, PS2_BLOOM): draws one pass of
++	/// the scene lighting shader over the whole of target (a Color texture), reading t0 and t1 (t1 may be null). params: 32 floats.
++	/// GSRendererHW.cpp chains the passes. Does nothing where a backend lacks it.
++	virtual void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) {}
++
++protected:
++
+ 	/// Resolves CAS shader includes for the specified source.
+ 	static bool GetCASShaderSource(std::string* source);
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
+index b1fb44d..b2b1d3d 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
+@@ -376,6 +376,35 @@ bool GSDevice11::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ 	if (!m_shadeboost.ps)
+ 		return false;
+ 
++	// ps2-native-recomp (DoSceneLighting): the passes of the scene lighting shader. Composite adds its colour and multiplies by its alpha,
++	// Bloom adds (red, green, blue); the others replace. Not having one only leaves its effects out.
++	if (const std::optional<std::string> scene_light = ReadShaderSource("shaders/dx11/scenelight.fx"))
++	{
++		static constexpr const char* entries[] = {"ps_effects", "ps_composite", "ps_bright", "ps_blur", "ps_bloom", "ps_lamps"};
++		static_assert(std::size(entries) == static_cast<size_t>(SceneLightPass::Count));
++		for (int i = 0; i < static_cast<int>(SceneLightPass::Count); i++)
++			m_scene_light_ps[i] = m_shader_cache.GetPixelShader(m_dev.get(), *scene_light, nullptr, entries[i]);
++
++		D3D11_BUFFER_DESC cbd = {};
++		cbd.ByteWidth = sizeof(m_scene_light_cb_cache);
++		cbd.Usage = D3D11_USAGE_DEFAULT;
++		cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
++		m_dev->CreateBuffer(&cbd, nullptr, m_scene_light_cb.put());
++
++		D3D11_BLEND_DESC bsd = {};
++		bsd.RenderTarget[0].BlendEnable = TRUE;
++		bsd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
++		bsd.RenderTarget[0].DestBlend = D3D11_BLEND_SRC_ALPHA;
++		bsd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
++		bsd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO;
++		bsd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
++		bsd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
++		bsd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
++		m_dev->CreateBlendState(&bsd, m_scene_light_bs.put());
++		bsd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
++		m_dev->CreateBlendState(&bsd, m_scene_light_add_bs.put());
++	}
++
+ 	// Vertex/Index Buffer
+ 
+ 	bd = {};
+@@ -625,6 +654,11 @@ void GSDevice11::Destroy()
+ 	m_merge = {};
+ 	m_interlace = {};
+ 	m_shadeboost = {};
++	for (auto& ps : m_scene_light_ps)
++		ps.reset();
++	m_scene_light_bs.reset();
++	m_scene_light_add_bs.reset();
++	m_scene_light_cb.reset();
+ 	m_date = {};
+ 	m_cas = {};
+ 	m_imgui = {};
+@@ -1988,6 +2022,23 @@ void GSDevice11::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
+ 	DoStretchRect(sTex, sRect, dTex, dRect, m_shadeboost.ps.get(), m_shadeboost.cb.get(), Nearest);
+ }
+ 
++void GSDevice11::DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32])
++{
++	ID3D11PixelShader* ps = m_scene_light_ps[static_cast<int>(pass)].get();
++	if (!ps || !m_scene_light_cb || !t0 || !target || target->GetFormat() != GSTexture::Format::Color)
++		return;
++	const bool adds = pass == SceneLightPass::Bloom || pass == SceneLightPass::Lamps;
++	ID3D11BlendState* bs = pass == SceneLightPass::Composite ? m_scene_light_bs.get() : adds ? m_scene_light_add_bs.get() : nullptr;
++	if ((pass == SceneLightPass::Composite || adds) && !bs)
++		return;
++	const GSVector2i s = target->GetSize();
++	UpdateSubresource(m_scene_light_cb.get(), params, m_scene_light_cb_cache, sizeof(m_scene_light_cb_cache));
++	PSSetShaderResource(1, t1); // the shader's second texture (t1); DoStretchRect sets t0
++	DoStretchRect(t0, GSVector4(0, 0, 1, 1), target, GSVector4(0, 0, s.x, s.y), ps, m_scene_light_cb.get(), bs,
++		pass == SceneLightPass::Effects || pass == SceneLightPass::Lamps ? Nearest : Biln);
++	PSSetShaderResource(1, nullptr);
++}
++
+ void GSDevice11::SetupVS(VSSelector sel, const GSHWDrawConfig::VSConstantBuffer* cb)
+ {
+ 	auto i = std::as_const(m_vs).find(sel.key);
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.h b/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.h
+index b605ce2..5e090c9 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.h
+@@ -117,6 +117,7 @@ private:
+ 	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect, ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) override;
+ 	void DoFXAA(GSTexture* sTex, GSTexture* dTex) override;
+ 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) override;
++	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) override;
+ 
+ 	bool CreateCASShaders();
+ 	bool DoCAS(GSTexture* sTex, GSTexture* dTex, bool sharpen_only, const std::array<u32, NUM_CAS_CONSTANTS>& constants) override;
+@@ -261,6 +262,13 @@ private:
+ 		float cb_uniforms[4];
+ 	} m_shadeboost;
+ 
++	// ps2-native-recomp: PS2_AO, PS2_SHADOWS, PS2_GODRAYS
++	std::array<wil::com_ptr_nothrow<ID3D11PixelShader>, static_cast<int>(SceneLightPass::Count)> m_scene_light_ps;
++	wil::com_ptr_nothrow<ID3D11BlendState> m_scene_light_bs;     // Composite: colour added, alpha multiplies
++	wil::com_ptr_nothrow<ID3D11BlendState> m_scene_light_add_bs; // Bloom, Lamps: added
++	wil::com_ptr_nothrow<ID3D11Buffer> m_scene_light_cb;
++	float m_scene_light_cb_cache[32] = {};
++
+ 	struct
+ 	{
+ 		wil::com_ptr_nothrow<ID3D11DepthStencilState> dss;
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
+index 908b077..fc7b1d4 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
+@@ -2378,6 +2378,49 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
+ 	static_cast<GSTexture12*>(dTex)->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
+ }
+ 
++void GSDevice12::DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32])
++{
++	ID3D12PipelineState* pipeline = m_scene_light_pipelines[static_cast<int>(pass)].get();
++	if (!pipeline || !t0 || !target || target->GetFormat() != GSTexture::Format::Color)
++		return;
++	const bool replaces = pass != SceneLightPass::Composite && pass != SceneLightPass::Bloom && pass != SceneLightPass::Lamps;
++	const bool point = pass == SceneLightPass::Effects || pass == SceneLightPass::Lamps;
++	const D3D12DescriptorHandle& sampler = point ? m_point_sampler_cpu : m_linear_sampler_cpu;
++	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
++	const GSVector4i dRect = target->GetRect();
++	EndRenderPass();
++	OMSetRenderTargets(target, nullptr, nullptr, dRect);
++	SetUtilityRootSignature();
++	SetUtilityTexture(t0, sampler);
++	// the utility table has room for two textures (t0, t1)
++	D3D12DescriptorHandle pair[2] = {static_cast<GSTexture12*>(t0)->GetSRVDescriptor(), m_null_texture->GetSRVDescriptor()};
++	if (t1)
++	{
++		GSTexture12* t12 = static_cast<GSTexture12*>(t1);
++		t12->CommitClear();
++		t12->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
++		t12->SetUseFenceCounter(GetCurrentFenceValue());
++		pair[1] = t12->GetSRVDescriptor();
++	}
++	if (!GetTextureGroupDescriptors(&m_utility_texture_gpu, pair, 2))
++	{
++		ExecuteCommandListAndRestartRenderPass(false, "Ran out of utility texture descriptors");
++		EndRenderPass();
++		SetUtilityRootSignature();
++		m_utility_texture_cpu.Clear();
++		SetUtilityTexture(t0, sampler);
++		if (!GetTextureGroupDescriptors(&m_utility_texture_gpu, pair, 2))
++			return;
++	}
++	m_utility_texture_cpu.Clear(); // the next SetUtilityTexture makes its own table again
++	m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
++	BeginRenderPassForStretchRect(static_cast<GSTexture12*>(target), dRect, dRect, replaces);
++	SetPipeline(pipeline);
++	SetUtilityPushConstants(params, sizeof(float) * 32);
++	DrawStretchRect(sRect, GSVector4(dRect), target->GetSize());
++	EndRenderPass();
++}
++
+ void GSDevice12::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4])
+ {
+ 	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
+@@ -2585,7 +2628,7 @@ void GSDevice12::RenderImGui()
+ 				m_utility_texture_cpu = handle;
+ 				m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
+ 
+-				if (!GetTextureGroupDescriptors(&m_utility_texture_gpu, &handle, 1))
++				if (!GetUtilityTextureGroup(handle))
+ 				{
+ 					Console.Warning("D3D12: Skipping ImGui draw because of no descriptors");
+ 					return;
+@@ -2805,6 +2848,12 @@ void GSDevice12::ClearSamplerCache()
+ 	m_dirty_flags |= DIRTY_FLAG_TFX_SAMPLERS;
+ }
+ 
++bool GSDevice12::GetUtilityTextureGroup(const D3D12DescriptorHandle& handle)
++{
++	const D3D12DescriptorHandle pair[2] = {handle, m_null_texture->GetSRVDescriptor()};
++	return GetTextureGroupDescriptors(&m_utility_texture_gpu, pair, 2);
++}
++
+ bool GSDevice12::GetTextureGroupDescriptors(
+ 	D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count)
+ {
+@@ -2923,7 +2972,9 @@ bool GSDevice12::CreateRootSignatures()
+ 	//////////////////////////////////////////////////////////////////////////
+ 	rsb.SetInputAssemblerFlag();
+ 	rsb.Add32BitConstants(0, CONVERT_PUSH_CONSTANTS_SIZE / sizeof(u32), D3D12_SHADER_VISIBILITY_ALL);
+-	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, NUM_UTILITY_SAMPLERS, D3D12_SHADER_VISIBILITY_PIXEL);
++	// ps2-native-recomp: two textures (t0, t1) for the scene lighting pass; the other utility shaders read t0 alone, and their tables
++	// get the null texture in t1 (GetUtilityTextureGroup).
++	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 0, NUM_UTILITY_SAMPLERS + 1, D3D12_SHADER_VISIBILITY_PIXEL);
+ 	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 0, NUM_UTILITY_SAMPLERS, D3D12_SHADER_VISIBILITY_PIXEL);
+ 	if (!(m_utility_root_signature = rsb.Create()))
+ 		return false;
+@@ -3268,6 +3319,32 @@ bool GSDevice12::CompilePostProcessingPipelines()
+ 		D3D12::SetObjectName(m_shadeboost_pipeline.get(), "Shadeboost pipeline");
+ 	}
+ 
++	// ps2-native-recomp (DoSceneLighting): the passes of the scene lighting shader. Composite adds its colour and multiplies by its alpha,
++	// Bloom adds (red, green, blue); the others replace. Not having one only leaves its effects out.
++	if (const std::optional<std::string> shader = ReadShaderSource("shaders/dx11/scenelight.fx"))
++	{
++		static constexpr const char* entries[] = {"ps_effects", "ps_composite", "ps_bright", "ps_blur", "ps_bloom", "ps_lamps"};
++		static_assert(std::size(entries) == static_cast<size_t>(SceneLightPass::Count));
++		constexpr u8 rgb = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
++		for (int i = 0; i < static_cast<int>(SceneLightPass::Count); i++)
++		{
++			ComPtr<ID3DBlob> ps(GetUtilityPixelShader(*shader, entries[i]));
++			if (!ps)
++				continue;
++			gpb.SetPixelShader(ps.get());
++			if (i == static_cast<int>(SceneLightPass::Composite))
++				gpb.SetBlendState(0, true, D3D12_BLEND_ONE, D3D12_BLEND_SRC_ALPHA, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_ONE,
++					D3D12_BLEND_OP_ADD, rgb);
++			else if (i == static_cast<int>(SceneLightPass::Bloom) || i == static_cast<int>(SceneLightPass::Lamps))
++				gpb.SetBlendState(0, true, D3D12_BLEND_ONE, D3D12_BLEND_ONE, D3D12_BLEND_OP_ADD, D3D12_BLEND_ZERO, D3D12_BLEND_ONE,
++					D3D12_BLEND_OP_ADD, rgb);
++			else
++				gpb.SetNoBlendingState();
++			m_scene_light_pipelines[i] = gpb.Create(m_device.get(), m_shader_cache, false);
++			gpb.SetNoBlendingState();
++		}
++	}
++
+ 	return true;
+ }
+ 
+@@ -3297,6 +3374,8 @@ void GSDevice12::DestroyResources()
+ 	m_primid_image_setup_pipelines = {};
+ 	m_fxaa_pipeline.reset();
+ 	m_shadeboost_pipeline.reset();
++	for (ComPtr<ID3D12PipelineState>& pipeline : m_scene_light_pipelines)
++		pipeline.reset();
+ 	m_imgui_pipeline.reset();
+ 
+ 	for (const auto& it : m_samplers)
+@@ -3876,7 +3955,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
+ 		m_utility_texture_cpu = handle;
+ 		m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
+ 
+-		if (!GetTextureGroupDescriptors(&m_utility_texture_gpu, &handle, 1))
++		if (!GetUtilityTextureGroup(handle))
+ 		{
+ 			ExecuteCommandListAndRestartRenderPass(false, "Ran out of utility texture descriptors");
+ 			SetUtilityTexture(dtex, sampler);
+@@ -3981,7 +4060,7 @@ void GSDevice12::RenderTextureMipmap(
+ 	m_device.get()->CreateShaderResourceView(texture->GetResource(), &srv_desc, srv_handle);
+ 
+ 	// We need to set the descriptors up manually, because we're not going through GSTexture.
+-	if (!GetTextureGroupDescriptors(&m_utility_texture_gpu, &srv_handle, 1))
++	if (!GetUtilityTextureGroup(srv_handle))
+ 		ExecuteCommandList(false);
+ 	if (m_utility_sampler_cpu != m_linear_sampler_cpu)
+ 	{
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
+index fb37e62..45e8bf4 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
+@@ -351,7 +351,7 @@ public:
+ 		NUM_TFX_SAMPLERS = 1,
+ 		NUM_UTILITY_TEXTURES = 1,
+ 		NUM_UTILITY_SAMPLERS = 1,
+-		CONVERT_PUSH_CONSTANTS_SIZE = 96,
++		CONVERT_PUSH_CONSTANTS_SIZE = 128, // ps2-native-recomp: 96 before; the scene lighting pass (scenelight.glsl) takes 32 floats
+ 
+ 		VERTEX_BUFFER_SIZE = 32 * 1024 * 1024,
+ 		INDEX_BUFFER_SIZE = 16 * 1024 * 1024,
+@@ -416,6 +416,7 @@ private:
+ 	std::array<std::array<ComPtr<ID3D12PipelineState>, 4>, 2> m_primid_image_setup_pipelines{}; // [depth][datm]
+ 	ComPtr<ID3D12PipelineState> m_fxaa_pipeline;
+ 	ComPtr<ID3D12PipelineState> m_shadeboost_pipeline;
++	std::array<ComPtr<ID3D12PipelineState>, static_cast<int>(SceneLightPass::Count)> m_scene_light_pipelines; // ps2-native-recomp: DoSceneLighting
+ 	ComPtr<ID3D12PipelineState> m_imgui_pipeline;
+ 
+ 	ID3D12PipelineState* GetConvertPipeline(ShaderConvertSelector shader) const
+@@ -461,6 +462,7 @@ private:
+ 	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
+ 		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
+ 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
++	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) final;
+ 	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
+ 
+ 	bool DoCAS(
+@@ -470,6 +472,8 @@ private:
+ 	void ClearSamplerCache() final;
+ 	bool GetTextureGroupDescriptors(
+ 		D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count);
++	// ps2-native-recomp: the utility table holds two textures (t0, t1); this fills it with one texture and the null texture
++	bool GetUtilityTextureGroup(const D3D12DescriptorHandle& handle);
+ 
+ 	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
+ 	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
+index 98483f2..b156978 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "GS/Renderers/HW/GSRendererHW.h"
+ #include "GS/Renderers/HW/GSTextureReplacements.h"
++#include "GS/Renderers/HW/GSSceneLight.h"
+ #include "GS/GSGL.h"
+ #include "GS/GSPerfMon.h"
+ #include "GS/GSUtil.h"
+@@ -95,8 +96,311 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+ 	SetTCOffset();
+ }
+ 
++// ps2-native-recomp: lighting for the 3D picture (shaders/vulkan/scenelight.glsl), each switch a strength in percent, 0 or unset off:
++//   PS2_AO            ambient occlusion; PS2_AO_RADIUS its radius in pixels of the PS2's picture (6 if not set)
++//   PS2_SHADOWS       shadows from the game's sun; PS2_SHADOW_LENGTH how far a shadow reaches, in the game's units (500 if not set)
++//   PS2_GODRAYS       light shafts through the water; PS2_GODRAY_STREAKS the columns the waves make of them, in percent (60 if not set)
++//   PS2_REFLECTIONS   the water's surface seen from below mirrors the scene under it (needs the surface at height 0, as in Sub Rebellion)
++//   PS2_GLINTS        the sun's highlights on nearby hulls where they face it
++//   PS2_WATER_COLOUR  things deeper than the camera darker, shallower brighter, distant ones toward the water's hue
++//   PS2_BLOOM         the glow of bright parts; PS2_BLOOM_THRESHOLD where it starts, in percent of full brightness (65 if not set)
++//   PS2_LAMPS         light from explosions and other lamps the game draws (scene.txt "lamp") on what is near them and in the water
++//   PS2_CAUSTICS      how fully the game's light ripples (and other bright spots) fade inside shadows
++//   PS2_LIGHT_HALF    1 the effects at half size (a quarter of the work), 0 full size; unset: half when the picture is 3x the PS2's
++//   PS2_LIGHT_DEBUG   1 depth, 2 a grid on the plane across the sunlight, 3 the side of things that faces the sun, 4 shadows, 5 shafts,
++//                     6 reflections, 7 glints
++// The 3D picture of a frame is the colour target that depth-tested, depth-writing triangles go into; when the game next draws a sprite
++// into it (its HUD, text) or reads it as a texture (a screen effect), the pass lights it once, so the 2D parts drawn after it stay as they
++// are. Shadows and shafts need the game's camera and sun (GSSetSceneInfo, from a scene.txt), ambient occlusion only the depth.
++namespace
++{
++	struct SceneLightState
++	{
++		GSTextureCache::Target* rt = nullptr;
++		GSTextureCache::Target* ds = nullptr;
++		u32 draws = 0;
++		bool done = false;
++		float ofx = 0.0f, ofy = 0.0f; // the scene's drawing offset (XYOFFSET) in pixels
++		u32 fog = 0;                  // the scene's fog colour (FOGCOL)
++	} s_ao;
++
++	struct SceneInfo
++	{
++		float view[16] = {}, proj[16] = {}, screen[16] = {}, light[4] = {};
++		u32 lamp_count = 0;
++		float lamps[8][8] = {}; // position in the world, reach, colour, strength
++		u32 age = 1000; // vertical blanks since it came
++		u32 frames = 0;
++	} s_scene;
++
++	float EnvPercent(const char* name, float fallback)
++	{
++		const char* text = std::getenv(name);
++		return text ? std::clamp(std::strtof(text, nullptr) / 100.0f, 0.0f, 1.0f) : fallback;
++	}
++
++	float EnvNumber(const char* name, float fallback, float low, float high)
++	{
++		const char* text = std::getenv(name);
++		const float value = text ? std::strtof(text, nullptr) : 0.0f;
++		return value > 0.0f ? std::clamp(value, low, high) : fallback;
++	}
++
++	struct LightSwitches
++	{
++		float ao, ao_radius, shadows, shadow_length, rays, streaks, reflections, glints, water, bloom, bloom_threshold, lamps, caustics;
++		int debug;
++		int half; // -1: at half size when the picture is 3x the PS2's or more
++		bool any() const
++		{
++			return ao > 0.0f || shadows > 0.0f || rays > 0.0f || reflections > 0.0f || glints > 0.0f || water > 0.0f || bloom > 0.0f ||
++			       lamps > 0.0f || caustics > 0.0f || debug > 0;
++		}
++	};
++
++	const LightSwitches& Switches()
++	{
++		static const LightSwitches value = [] {
++			LightSwitches s;
++			s.ao = EnvPercent("PS2_AO", 0.0f);
++			s.ao_radius = EnvNumber("PS2_AO_RADIUS", 6.0f, 1.0f, 64.0f);
++			s.shadows = EnvPercent("PS2_SHADOWS", 0.0f);
++			s.shadow_length = EnvNumber("PS2_SHADOW_LENGTH", 500.0f, 20.0f, 5000.0f);
++			s.rays = EnvPercent("PS2_GODRAYS", 0.0f);
++			s.streaks = EnvPercent("PS2_GODRAY_STREAKS", 0.6f);
++			s.reflections = EnvPercent("PS2_REFLECTIONS", 0.0f);
++			s.glints = EnvPercent("PS2_GLINTS", 0.0f);
++			s.water = EnvPercent("PS2_WATER_COLOUR", 0.0f);
++			s.bloom = EnvPercent("PS2_BLOOM", 0.0f);
++			s.bloom_threshold = EnvPercent("PS2_BLOOM_THRESHOLD", 0.65f);
++			s.lamps = EnvPercent("PS2_LAMPS", 0.0f);
++			s.caustics = EnvPercent("PS2_CAUSTICS", 0.0f);
++			const char* debug = std::getenv("PS2_LIGHT_DEBUG");
++			s.debug = debug ? std::clamp(std::atoi(debug), 0, 7) : 0;
++			const char* half = std::getenv("PS2_LIGHT_HALF");
++			s.half = half ? (std::atoi(half) != 0 ? 1 : 0) : -1;
++			return s;
++		}();
++		return value;
++	}
++
++	// row vector times the 3x3 part of a matrix (rows of four): a direction from the game's world into the camera's frame
++	void Rotate(const float v[3], const float* m, float out[3])
++	{
++		for (int j = 0; j < 3; j++)
++			out[j] = v[0] * m[j] + v[1] * m[4 + j] + v[2] * m[8 + j];
++	}
++
++	bool Normalize(float v[3])
++	{
++		const float len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
++		if (!(len > 1.0e-6f))
++			return false;
++		v[0] /= len;
++		v[1] /= len;
++		v[2] /= len;
++		return true;
++	}
++
++	// The shader's constants (scenelight.glsl) for the camera and sun; false: the frame's camera is not usable.
++	bool SceneConstants(float* p, const GSVector2i& size, float scale)
++	{
++		const float* v = s_scene.view;
++		const float* pr = s_scene.proj;
++		const float* sc = s_scene.screen;
++		const float w = pr[11];
++		if (s_scene.age > 2 || !(std::fabs(w) > 1.0e-6f) || !(std::fabs(sc[0]) > 1.0e-3f) || !(std::fabs(sc[5]) > 1.0e-3f) || !(scale > 0.0f))
++			return false;
++		// Z = screen z scale * (zz + zw / z) + screen z offset, for a point z in front of the camera (w = z * pr[11])
++		const double a = static_cast<double>(sc[10]) * pr[10] / w + sc[14];
++		const double b = static_cast<double>(sc[10]) * pr[14] / w;
++		if (!(b > 0.0))
++			return false;
++		p[6] = static_cast<float>(a * 0x1p-32);
++		p[7] = static_cast<float>(b * 0x1p-32);
++		// the target's pixel = screen position - drawing offset; ndc = (pixel - (offset)) / scale
++		const float width = static_cast<float>(size.x) / scale, height = static_cast<float>(size.y) / scale;
++		p[8] = width / sc[0];
++		p[9] = -(sc[12] - s_ao.ofx) / sc[0];
++		p[10] = height / sc[5];
++		p[11] = -(sc[13] - s_ao.ofy) / sc[5];
++		p[12] = pr[0] / w;
++		p[13] = pr[5] / w;
++		p[15] = static_cast<float>(s_ao.fog & 0xFFFFFFu);
++
++		float sun[3] = {s_scene.light[0], s_scene.light[1], s_scene.light[2]};
++		if (!Normalize(sun))
++			return false;
++		float l[3];
++		Rotate(sun, v, l);
++		if (!Normalize(l))
++			return false;
++		p[16] = l[0];
++		p[17] = l[1];
++		p[18] = l[2];
++		p[19] = sun[1];
++
++		// the plane across the sunlight, fixed in the world: two axes per 45 units, and where the camera is on them
++		const float up[3] = {0.0f, 1.0f, 0.0f};
++		float e1[3] = {sun[1] * up[2] - sun[2] * up[1], sun[2] * up[0] - sun[0] * up[2], sun[0] * up[1] - sun[1] * up[0]};
++		if (!Normalize(e1))
++		{
++			e1[0] = 1.0f;
++			e1[1] = e1[2] = 0.0f;
++		}
++		float e2[3] = {sun[1] * e1[2] - sun[2] * e1[1], sun[2] * e1[0] - sun[0] * e1[2], sun[0] * e1[1] - sun[1] * e1[0]};
++		Normalize(e2);
++		constexpr float size_units = 45.0f;
++		float camera[3];
++		for (int i = 0; i < 3; i++)
++			camera[i] = -(v[12] * v[i * 4] + v[13] * v[i * 4 + 1] + v[14] * v[i * 4 + 2]);
++		float a1[3], a2[3];
++		Rotate(e1, v, a1);
++		Rotate(e2, v, a2);
++		for (int i = 0; i < 3; i++)
++		{
++			p[20 + i] = a1[i] / size_units;
++			p[24 + i] = a2[i] / size_units;
++		}
++		p[23] = (camera[0] * e1[0] + camera[1] * e1[1] + camera[2] * e1[2]) / size_units;
++		p[27] = (camera[0] * e2[0] + camera[1] * e2[1] + camera[2] * e2[2]) / size_units;
++		p[30] = camera[1]; // how far under the surface (height 0) the camera is; this game's y grows downward
++		return true;
++	}
++} // namespace
++
++namespace
++{
++	// The scene lighting passes (shaders/vulkan/scenelight.glsl) over the picture rt: the effects into a texture of their own (half size
++	// when the picture is large, PS2_LIGHT_HALF), smoothed onto rt; then the glow of bright parts (PS2_BLOOM) at two small sizes.
++	void LightScene(const LightSwitches& sw, const float* effects, GSTexture* depth, GSTexture* rt, float scale, bool lit, bool bloom,
++		bool lamps)
++	{
++		const GSVector2i size = rt->GetSize();
++		// shafts, reflections, water colour, glints, ripples, lamps and the glow read the picture as it is, from a copy (the passes draw
++		// into it)
++		GSTexture* colour = nullptr;
++		if (bloom || lamps || lit)
++		{
++			colour = g_gs_device->CreateTexture(size, 1, GSTexture::Format::Color, true);
++			if (colour)
++				g_gs_device->CopyRect(rt, colour, GSVector4i(0, 0, size.x, size.y), 0, 0);
++		}
++
++		if (lit)
++		{
++			const bool half = sw.half >= 0 ? sw.half != 0 : scale >= 3.0f;
++			const GSVector2i fx_size = half ? GSVector2i(std::max(size.x / 2, 1), std::max(size.y / 2, 1)) : size;
++			if (GSTexture* fx = g_gs_device->CreateRenderTarget(fx_size.x, fx_size.y, GSTexture::Format::Color, false))
++			{
++				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::Effects, depth, colour, fx, effects);
++				float c[32] = {};
++				c[0] = 1.0f / fx_size.x;
++				c[1] = 1.0f / fx_size.y;
++				c[2] = static_cast<float>(size.x);
++				c[3] = static_cast<float>(size.y);
++				c[4] = 1.0f;
++				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::Composite, fx, depth, rt, c);
++				g_gs_device->Recycle(fx);
++			}
++		}
++
++		if (lamps && colour)
++		{
++			// three lamps a pass, from the camera's frame (row vectors: p' = p view)
++			const float* v = s_scene.view;
++			for (u32 first = 0; first < s_scene.lamp_count; first += 3)
++			{
++				float l[32] = {};
++				std::memcpy(l, effects + 6, 2 * sizeof(float)); // A, B
++				l[2] = effects[12];
++				l[3] = effects[13];
++				std::memcpy(l + 4, effects + 8, 4 * sizeof(float));
++				for (u32 i = 0; i < 3 && first + i < s_scene.lamp_count; i++)
++				{
++					const float* lamp = s_scene.lamps[first + i];
++					float* to = l + 8 + i * 8;
++					for (int j = 0; j < 3; j++)
++						to[j] = lamp[0] * v[j] + lamp[1] * v[4 + j] + lamp[2] * v[8 + j] + v[12 + j];
++					to[3] = lamp[3];
++					to[4] = lamp[4];
++					to[5] = lamp[5];
++					to[6] = lamp[6];
++					to[7] = lamp[7] * sw.lamps;
++				}
++				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::Lamps, depth, colour, rt, l);
++			}
++		}
++
++		if (bloom && colour)
++		{
++			// half and a quarter of the PS2's picture, whatever the upscale, so the glow keeps its look
++			const GSVector2i b1(std::max(static_cast<int>(size.x / scale / 2.0f), 16), std::max(static_cast<int>(size.y / scale / 2.0f), 16));
++			const GSVector2i b2(std::max(b1.x / 2, 8), std::max(b1.y / 2, 8));
++			GSTexture* a1 = g_gs_device->CreateRenderTarget(b1.x, b1.y, GSTexture::Format::Color, false);
++			GSTexture* t1 = g_gs_device->CreateRenderTarget(b1.x, b1.y, GSTexture::Format::Color, false);
++			GSTexture* a2 = g_gs_device->CreateRenderTarget(b2.x, b2.y, GSTexture::Format::Color, false);
++			GSTexture* t2 = g_gs_device->CreateRenderTarget(b2.x, b2.y, GSTexture::Format::Color, false);
++			if (a1 && t1 && a2 && t2)
++			{
++				using Pass = GSDevice::SceneLightPass;
++				float q[32] = {};
++				q[0] = 1.0f / size.x;
++				q[1] = 1.0f / size.y;
++				q[2] = sw.bloom_threshold;
++				q[3] = 1.5f;
++				q[4] = static_cast<float>(size.x) / b1.x;
++				q[5] = static_cast<float>(size.y) / b1.y;
++				g_gs_device->DoSceneLighting(Pass::Bright, colour, nullptr, a1, q);
++				const auto blur = [](GSTexture* a, GSTexture* t, const GSVector2i& s) {
++					float h[32] = {1.0f / s.x, 0.0f};
++					g_gs_device->DoSceneLighting(Pass::Blur, a, nullptr, t, h);
++					float v[32] = {0.0f, 1.0f / s.y};
++					g_gs_device->DoSceneLighting(Pass::Blur, t, nullptr, a, v);
++				};
++				blur(a1, t1, b1);
++				float d[32] = {1.0f / b1.x, 1.0f / b1.y, 0.0f, 1.0f, static_cast<float>(b1.x) / b2.x, static_cast<float>(b1.y) / b2.y};
++				g_gs_device->DoSceneLighting(Pass::Bright, a1, nullptr, a2, d);
++				blur(a2, t2, b2);
++				float near_glow[32] = {sw.bloom * 0.5f};
++				float wide_glow[32] = {sw.bloom * 0.7f};
++				g_gs_device->DoSceneLighting(Pass::Bloom, a1, nullptr, rt, near_glow);
++				g_gs_device->DoSceneLighting(Pass::Bloom, a2, nullptr, rt, wide_glow);
++			}
++			for (GSTexture* t : {a1, t1, a2, t2})
++				if (t)
++					g_gs_device->Recycle(t);
++		}
++
++		if (colour)
++			g_gs_device->Recycle(colour);
++	}
++} // namespace
++
++void GSSetSceneInfo(const float* data, u32 count)
++{
++	if (count < 52)
++		return;
++	std::memcpy(s_scene.view, data, sizeof(s_scene.view));
++	std::memcpy(s_scene.proj, data + 16, sizeof(s_scene.proj));
++	std::memcpy(s_scene.screen, data + 32, sizeof(s_scene.screen));
++	std::memcpy(s_scene.light, data + 48, sizeof(s_scene.light));
++	s_scene.lamp_count = 0;
++	if (count > 52)
++	{
++		const u32 lamps = std::min<u32>(static_cast<u32>(std::max(data[52], 0.0f)), std::min<u32>(8, (count - 53) / 8));
++		std::memcpy(s_scene.lamps, data + 53, lamps * 8 * sizeof(float));
++		s_scene.lamp_count = lamps;
++	}
++	s_scene.age = 0;
++}
++
+ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
+ {
++	s_ao = {};
++	if (s_scene.age < 1000)
++		s_scene.age++;
++	s_scene.frames++;
+ 	if (GSConfig.LoadTextureReplacements)
+ 		GSTextureReplacements::ProcessAsyncLoadedTextures();
+ 
+@@ -5130,6 +5434,77 @@ void GSRendererHW::Draw()
+ 	//
+ 	const GSVector4i real_rect = m_r;
+ 
++	if (!skip_draw && Switches().any())
++	{
++		const bool scene = rt && ds && !m_using_temp_z && m_vt.m_primclass == GS_TRIANGLE_CLASS && m_cached_ctx.TEST.ZTE &&
++		                   m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL && !m_cached_ctx.ZBUF.ZMSK;
++		if (scene)
++		{
++			if (!s_ao.done)
++			{
++				if (s_ao.rt != rt || s_ao.ds != ds)
++					s_ao.draws = 0;
++				s_ao.rt = rt;
++				s_ao.ds = ds;
++				s_ao.draws++;
++				s_ao.ofx = static_cast<float>(m_context->XYOFFSET.OFX) / 16.0f;
++				s_ao.ofy = static_cast<float>(m_context->XYOFFSET.OFY) / 16.0f;
++				s_ao.fog = m_draw_env->FOGCOL.U32[0];
++			}
++		}
++		else if (!s_ao.done && s_ao.draws >= 20 &&
++				 ((rt && rt == s_ao.rt && m_vt.m_primclass == GS_SPRITE_CLASS) || (src && src->m_from_target == s_ao.rt)) &&
++				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
++		{
++			const LightSwitches& sw = Switches();
++			const GSVector2i size = s_ao.rt->m_texture->GetSize();
++			const float scale = s_ao.rt->m_scale;
++			const float seconds = static_cast<float>(s_scene.frames % 36000u) / 60.0f;
++			float p[32] = {};
++			p[0] = sw.ao;
++			p[1] = sw.ao_radius * scale;
++			p[14] = std::floor(sw.shadow_length);
++			p[28] = seconds;
++			p[31] = sw.streaks;
++			if (SceneConstants(p, size, scale))
++			{
++				const bool under = p[30] > 0.0f; // shafts and the surface's mirror are for a camera under the water
++				p[2] = sw.glints;
++				p[3] = sw.water;
++				p[4] = sw.shadows;
++				p[5] = under ? sw.rays : 0.0f;
++				p[29] = sw.reflections;
++				p[28] = seconds + 1000.0f * static_cast<float>(sw.debug);
++				p[14] += std::min(sw.caustics, 0.999f); // how fully light ripples fade in shadow rides in the fraction
++			}
++			else if (sw.debug == 1)
++				p[28] = seconds + 1000.0f;
++			const bool lit = p[0] > 0.0f || p[2] > 0.0f || p[3] > 0.0f || p[4] > 0.0f || p[5] > 0.0f || p[29] > 0.0f || p[28] >= 1000.0f ||
++			                 p[14] != std::floor(p[14]);
++			const bool bloom = sw.bloom > 0.0f;
++			// PS2_LAMPS_TEST: a lamp ahead of the camera, to see the effect without an explosion
++			static const bool lamp_test = std::getenv("PS2_LAMPS_TEST") != nullptr;
++			if (lamp_test && s_scene.lamp_count == 0 && s_scene.age <= 2)
++			{
++				const float* v = s_scene.view;
++				const float ahead[3] = {0.0f, 25.0f, 160.0f}; // in the camera's frame
++				float* lamp = s_scene.lamps[0];
++				for (int i = 0; i < 3; i++) // back to the world: (p - translation) times the rotation's transpose
++					lamp[i] = (ahead[0] - v[12]) * v[i * 4] + (ahead[1] - v[13]) * v[i * 4 + 1] + (ahead[2] - v[14]) * v[i * 4 + 2];
++				lamp[3] = 260.0f;
++				lamp[4] = 1.0f;
++				lamp[5] = 0.6f;
++				lamp[6] = 0.3f;
++				lamp[7] = 1.0f;
++				s_scene.lamp_count = 1;
++			}
++			const bool lamps = sw.lamps > 0.0f && s_scene.lamp_count > 0 && p[7] > 0.0f;
++			if ((lit || bloom || lamps) && s_ao.ds->m_texture->GetSize() == size)
++				LightScene(sw, p, s_ao.ds->m_texture, s_ao.rt->m_texture, scale, lit, bloom, lamps);
++			s_ao.done = true;
++		}
++	}
++
+ 	if (!skip_draw)
+ 		DrawPrims(rt, ds, src, tmm);
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
+new file mode 100644
+index 0000000..adb34b1
+--- /dev/null
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
+@@ -0,0 +1,11 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++#pragma once
++
++#include "common/Pcsx2Defs.h"
++
++// ps2-native-recomp: the game's camera and sun for the frame whose drawing comes next (runtime scene.txt, gs::post_scene): view,
++// projection and screen matrices (16 floats each, rows of four, points as rows: p' = p M), then the direction toward the sun in the
++// game's world (4 floats). GSRendererHW.cpp keeps them for the lighting effects (PS2_SHADOWS, PS2_GODRAYS).
++void GSSetSceneInfo(const float* data, u32 count);
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h
+new file mode 100644
+index 0000000..2dd289a
+--- /dev/null
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: GPL-3.0+
++// PS2_SHARP_TEXT=1 (ps2-native-recomp, not part of PCSX2): lettering and other flat pictures with see-through parts (HUD, menus) are drawn
++// again at 4 or 8 times their size from the game's own picture. Each new pixel is a cubic mix of the old ones, pushed toward the darkest or
++// lightest old pixel around it, so the soft edge of a letter becomes a clean line at the same place. Nothing is drawn from another font.
++#pragma once
++
++#include "GS/GSVector.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++#include <vector>
++
++namespace GSSharpText
++{
++	inline bool Enabled()
++	{
++		static const bool on = [] { const char* e = std::getenv("PS2_SHARP_TEXT"); return e && *e && *e != '0'; }();
++		return on;
++	}
++
++	// True for a picture with see-through parts: a sheet of letters or signs, not a photo or a wall.
++	inline bool HasGaps(const u32* pixels, int pitch, int w, int h)
++	{
++		int clear = 0;
++		for (int y = 0; y < h; y++)
++			for (int x = 0; x < w; x++)
++				clear += (pixels[y * pitch + x] >> 24) == 0;
++		return clear * 8 >= w * h && clear < w * h;
++	}
++
++	// pixels: RGBA, pitch in pixels. out: w * scale by h * scale.
++	inline void Enlarge(const u32* pixels, int pitch, int w, int h, int scale, std::vector<u32>& out)
++	{
++		const size_t row = static_cast<size_t>(w) * scale;
++		// the old pixels with the color multiplied by the alpha, and the smallest and largest of the 3 x 3 around each
++		std::vector<__m128> src(static_cast<size_t>(w) * h), lo(src.size()), hi(src.size());
++		for (int y = 0; y < h; y++)
++		{
++			for (int x = 0; x < w; x++)
++			{
++				const u32 p = pixels[y * pitch + x];
++				const float a = static_cast<float>(p >> 24);
++				src[y * w + x] = _mm_setr_ps((p & 0xFF) * a, ((p >> 8) & 0xFF) * a, ((p >> 16) & 0xFF) * a, a);
++			}
++		}
++		for (int y = 0; y < h; y++)
++		{
++			for (int x = 0; x < w; x++)
++			{
++				__m128 a = src[y * w + x], b = a;
++				for (int j = std::max(y - 1, 0); j <= std::min(y + 1, h - 1); j++)
++				{
++					for (int i = std::max(x - 1, 0); i <= std::min(x + 1, w - 1); i++)
++					{
++						a = _mm_min_ps(a, src[j * w + i]);
++						b = _mm_max_ps(b, src[j * w + i]);
++					}
++				}
++				lo[y * w + x] = a;
++				hi[y * w + x] = b;
++			}
++		}
++
++		struct Step { int at; __m128 c[4]; __m128 l; };
++		std::vector<Step> steps(scale);
++		for (int s = 0; s < scale; s++)
++		{
++			float t = (s + 0.5f) / scale - 0.5f;
++			steps[s].at = t < 0.0f ? -1 : 0;
++			t -= steps[s].at;
++			constexpr float A = -0.6f;
++			const auto near_weight = [](float d) { return ((A + 2.0f) * d - (A + 3.0f)) * d * d + 1.0f; };
++			const auto far_weight = [](float d) { return ((A * d - 5.0f * A) * d + 8.0f * A) * d - 4.0f * A; };
++			const float c[4] = {far_weight(1.0f + t), near_weight(t), near_weight(1.0f - t), far_weight(2.0f - t)};
++			for (int k = 0; k < 4; k++)
++				steps[s].c[k] = _mm_set1_ps(c[k]);
++			steps[s].l = _mm_set1_ps(t);
++		}
++		const auto mix = [](__m128 a, __m128 b, __m128 t) { return _mm_add_ps(a, _mm_mul_ps(_mm_sub_ps(b, a), t)); };
++
++		// across, then down
++		std::vector<__m128> wide(row * h), wlo(row * h), whi(row * h);
++		for (int y = 0; y < h; y++)
++		{
++			const auto at = [&](const std::vector<__m128>& v, int x) { return v[y * w + std::clamp(x, 0, w - 1)]; };
++			for (size_t x = 0; x < row; x++)
++			{
++				const Step& s = steps[x % scale];
++				const int i = static_cast<int>(x / scale) + s.at;
++				__m128 v = _mm_mul_ps(at(src, i - 1), s.c[0]);
++				for (int k = 1; k < 4; k++)
++					v = _mm_add_ps(v, _mm_mul_ps(at(src, i - 1 + k), s.c[k]));
++				wide[y * row + x] = v;
++				wlo[y * row + x] = mix(at(lo, i), at(lo, i + 1), s.l);
++				whi[y * row + x] = mix(at(hi, i), at(hi, i + 1), s.l);
++			}
++		}
++		out.resize(row * h * scale);
++		// a difference of the whole range (color 255 times alpha 128, alpha 128) counts as 1
++		const __m128 contrast = _mm_setr_ps(1.0f / 32640.0f, 1.0f / 32640.0f, 1.0f / 32640.0f, 1.0f / 128.0f);
++		const __m128 zero = _mm_setzero_ps(), one = _mm_set1_ps(1.0f), half = _mm_set1_ps(0.5f), two = _mm_set1_ps(2.0f), three = _mm_set1_ps(3.0f);
++		for (int y = 0; y < h * scale; y++)
++		{
++			const Step& s = steps[y % scale];
++			const int j = y / scale + s.at;
++			const auto line = [&](const std::vector<__m128>& v, int r) { return v.data() + std::clamp(r, 0, h - 1) * row; };
++			const __m128 *p[4] = {line(wide, j - 1), line(wide, j), line(wide, j + 1), line(wide, j + 2)};
++			const __m128 *l0 = line(wlo, j), *l1 = line(wlo, j + 1), *h0 = line(whi, j), *h1 = line(whi, j + 1);
++			const u32* old = pixels + (y / scale) * pitch;
++			for (size_t x = 0; x < row; x++)
++			{
++				__m128 v = _mm_mul_ps(p[0][x], s.c[0]);
++				for (int k = 1; k < 4; k++)
++					v = _mm_add_ps(v, _mm_mul_ps(p[k][x], s.c[k]));
++				const __m128 a = mix(l0[x], l1[x], s.l), b = mix(h0[x], h1[x], s.l), range = _mm_sub_ps(b, a);
++				__m128 t = _mm_div_ps(_mm_sub_ps(v, a), _mm_max_ps(range, _mm_set1_ps(0.001f)));
++				t = _mm_add_ps(_mm_mul_ps(_mm_sub_ps(t, half), three), half); // three times as steep around the middle
++				t = _mm_min_ps(_mm_max_ps(t, zero), one);
++				t = _mm_mul_ps(_mm_mul_ps(t, t), _mm_sub_ps(three, _mm_mul_ps(two, t)));
++				// only where the old pixels really differ: a soft shadow stays soft
++				__m128 edge = _mm_mul_ps(range, contrast);
++				edge = _mm_max_ps(edge, _mm_shuffle_ps(edge, edge, _MM_SHUFFLE(2, 3, 0, 1)));
++				edge = _mm_max_ps(edge, _mm_shuffle_ps(edge, edge, _MM_SHUFFLE(1, 0, 3, 2)));
++				edge = _mm_min_ps(_mm_max_ps(_mm_sub_ps(_mm_mul_ps(edge, three), half), zero), one);
++				v = mix(_mm_min_ps(_mm_max_ps(v, a), b), _mm_add_ps(a, _mm_mul_ps(range, t)), edge);
++				alignas(16) float f[4];
++				_mm_store_ps(f, v);
++				const u32 alpha = static_cast<u32>(std::clamp(f[3] + 0.5f, 0.0f, 255.0f));
++				if (alpha == 0)
++				{
++					out[y * row + x] = old[x / scale] & 0x00FFFFFFu;
++					continue;
++				}
++				const auto color = [&](float c) { return static_cast<u32>(std::clamp(c / f[3] + 0.5f, 0.0f, 255.0f)); };
++				out[y * row + x] = color(f[0]) | (color(f[1]) << 8) | (color(f[2]) << 16) | (alpha << 24);
++			}
++		}
++	}
++} // namespace GSSharpText
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
+index 933ac73..8b02f89 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
+@@ -4,6 +4,7 @@
+ #include "GSTextureCache.h"
+ #include "GSTextureReplacements.h"
+ #include "GSRendererHW.h"
++#include "GSSharpText.h"
+ #include "GS/GSState.h"
+ #include "GS/GSGL.h"
+ #include "GS/GSPerfMon.h"
+@@ -7011,12 +7012,16 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+ 	                  (clut ? GSConfig.DumpPaletteTextures : GSConfig.DumpDirectTextures);
+ 	const bool replace = GSConfig.LoadTextureReplacements && GSTextureReplacements::HasAnyReplacementTextures();
+ 	bool can_cache = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? CanPreloadTextureSize(TEX0.TW, TEX0.TH) : CanCacheTextureSize(TEX0.TW, TEX0.TH);
+-	if (!dump && !replace && !can_cache)
++	// ps2-native-recomp: flat pictures (HUD, menus, text) may be redrawn at a higher resolution, see GSSharpText.h
++	const GIFRegPRIM* const prim = g_gs_renderer->PRIM;
++	const bool sharp = GSSharpText::Enabled() && (!lod || lod->y <= lod->x) && (TEX0.PSM == PSMT8 || TEX0.PSM == PSMT4) && TEX0.TCC && TEX0.TW <= 8 && TEX0.TH <= 8 &&
++	                   (prim->FST || (g_gs_renderer->VertexTrace().m_eq.q && g_gs_renderer->VertexTrace().m_min.t.z == 1.0f));
++	if (!dump && !replace && !sharp && !can_cache)
+ 		return nullptr;
+ 
+ 	// need the hash either for replacing, dumping or caching.
+ 	// if dumping/replacing is on, we compute the clut hash regardless, since replacements aren't indexed
+-	HashCacheKey key{HashCacheKey::Create(TEX0, TEXA, (dump || replace || !paltex) ? clut : nullptr, lod, region)};
++	HashCacheKey key{HashCacheKey::Create(TEX0, TEXA, (dump || replace || sharp || !paltex) ? clut : nullptr, lod, region)};
+ 
+ 	// handle dumping first, this is mostly isolated.
+ 	if (dump)
+@@ -7041,7 +7046,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+ 	auto it = m_hash_cache.find(key);
+ 
+ 	// if this fails, and paltex is on, try indexed texture
+-	const bool needs_second_lookup = paltex && (dump || replace);
++	const bool needs_second_lookup = paltex && (dump || replace || sharp);
+ 	if (needs_second_lookup && it == m_hash_cache.end())
+ 		it = m_hash_cache.find(key.WithRemovedCLUTHash());
+ 
+@@ -7093,6 +7098,41 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+ 		}
+ 	}
+ 
++	if (sharp)
++	{
++		const int w = region.HasX() ? region.GetWidth() : (1 << TEX0.TW), h = region.HasY() ? region.GetHeight() : (1 << TEX0.TH);
++		const GSLocalMemory::psm_t& psm = GSLocalMemory::m_psm[TEX0.PSM];
++		const GSVector4i rect(region.GetRect(w, h)), block(rect.ralign<Align_Outside>(psm.bs));
++		const int pitch = block.width();
++		u32* const buffer = static_cast<u32*>(_aligned_malloc(static_cast<size_t>(pitch) * block.height() * sizeof(u32), 32));
++		psm.rtx(g_gs_renderer->m_mem, g_gs_renderer->m_mem.GetOffset(TEX0.TBP0, TEX0.TBW, TEX0.PSM), block, reinterpret_cast<u8*>(buffer), pitch * sizeof(u32), TEXA);
++		const u32* const pixels = buffer + (rect.top - block.top) * pitch + (rect.left - block.left);
++		GSTexture* big = nullptr;
++		std::pair<u8, u8> alpha_minmax{255u, 0u};
++		if (GSSharpText::HasGaps(pixels, pitch, w, h))
++		{
++			const int scale = h <= 64 ? 8 : 4;
++			std::vector<u32> out;
++			GSSharpText::Enlarge(pixels, pitch, w, h, scale, out);
++			for (const u32 p : out)
++			{
++				alpha_minmax.first = std::min(alpha_minmax.first, static_cast<u8>(p >> 24));
++				alpha_minmax.second = std::max(alpha_minmax.second, static_cast<u8>(p >> 24));
++			}
++			big = g_gs_device->CreateTexture(w * scale, h * scale, 1, GSTexture::Format::Color);
++			if (big)
++				big->Update(GSVector4i(0, 0, w * scale, h * scale), out.data(), w * scale * sizeof(u32));
++		}
++		_aligned_free(buffer);
++		if (big)
++		{
++			paltex = false;
++			const HashCacheEntry entry{big, 1u, 0u, alpha_minmax, true, true};
++			m_hash_cache_replacement_memory_usage += big->GetMemUsage();
++			return &m_hash_cache.emplace(key, entry).first->second;
++		}
++	}
++
+ 	// Using paltex without full preloading is a disaster case here. basically, unless *all* textures are
+ 	// replaced, any texture can get populated without the hash cache, which means it'll get partial invalidated,
+ 	// and unless it's 100% removed, this partial texture will always take precedence over future hash cache
+@@ -9206,3 +9246,13 @@ u64 GSTextureCache::HashCacheKeyHash::operator()(const HashCacheKey& key) const
+ 		static_cast<u64>(key.region_width) | (static_cast<u64>(key.region_height) << 16));
+ 	return h;
+ }
++
++// ps2-native-recomp (PS2_AO): a target kept from an earlier draw may have gone since
++bool GSTextureCache::HasTarget(const Target* t) const
++{
++	for (int type = 0; type < 2; type++)
++		for (auto it = m_dst[type].begin(); it != m_dst[type].end(); ++it)
++			if (*it == t)
++				return true;
++	return false;
++}
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
+index feb5d79..45957dc 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
+@@ -605,6 +605,7 @@ public:
+ 
+ 	/// Invalidates a temporary source, a partial copy only created from the current RT/DS for the current draw.
+ 	void InvalidateTemporarySource();
++	bool HasTarget(const Target* t) const; // ps2-native-recomp: is t still one of the targets (PS2_AO)
+ 	void SetTemporaryZ(GSTexture* temp_z);
+ 	GSTexture* GetTemporaryZ();
+ 	TempZAddress GetTemporaryZInfo();
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacementLoaders.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacementLoaders.cpp
+index 4ace4db..78fd2ab 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacementLoaders.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacementLoaders.cpp
+@@ -282,9 +282,71 @@ bool PNGLoader(const std::string& filename, GSTextureReplacements::ReplacementTe
+ 	return true;
+ }
+ 
++// ps2-native-recomp: built without libpng, so dumps (PS2_TEX_DUMP) are written as plain PNG files with stored (not packed) data. Bigger,
++// but any program reads them. RGBA, 8 bits a channel, as the game had them (alpha 0x80 is opaque).
+ bool GSTextureReplacements::SavePNGImage(const std::string& filename, u32 width, u32 height, const u8* buffer, u32 pitch)
+ {
+-	return false;
++	static const auto crc_table = [] {
++		std::array<u32, 256> table{};
++		for (u32 n = 0; n < 256; n++)
++		{
++			u32 c = n;
++			for (int k = 0; k < 8; k++)
++				c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
++			table[n] = c;
++		}
++		return table;
++	}();
++	std::vector<u8> raw;
++	raw.reserve(static_cast<size_t>(height) * (width * 4 + 1));
++	for (u32 y = 0; y < height; y++)
++	{
++		raw.push_back(0);
++		raw.insert(raw.end(), buffer + y * pitch, buffer + y * pitch + width * 4);
++	}
++	std::vector<u8> z{0x78, 0x01};
++	u32 a = 1, b = 0;
++	for (const u8 v : raw)
++	{
++		a = (a + v) % 65521;
++		b = (b + a) % 65521;
++	}
++	for (size_t at = 0; at < raw.size() || at == 0; at += 65535)
++	{
++		const size_t n = std::min<size_t>(65535, raw.size() - at);
++		z.push_back(at + n >= raw.size() ? 1 : 0);
++		z.push_back(static_cast<u8>(n));
++		z.push_back(static_cast<u8>(n >> 8));
++		z.push_back(static_cast<u8>(~n));
++		z.push_back(static_cast<u8>(~n >> 8));
++		z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
++		if (raw.empty())
++			break;
++	}
++	const u32 adler = (b << 16) | a;
++	for (int i = 3; i >= 0; i--)
++		z.push_back(static_cast<u8>(adler >> (i * 8)));
++	std::vector<u8> out{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
++	auto chunk = [&](const char* type, const u8* data, size_t size) {
++		for (int i = 3; i >= 0; i--)
++			out.push_back(static_cast<u8>(size >> (i * 8)));
++		const size_t start = out.size();
++		out.insert(out.end(), type, type + 4);
++		out.insert(out.end(), data, data + size);
++		u32 c = 0xFFFFFFFFu;
++		for (size_t i = start; i < out.size(); i++)
++			c = crc_table[(c ^ out[i]) & 0xFF] ^ (c >> 8);
++		c ^= 0xFFFFFFFFu;
++		for (int i = 3; i >= 0; i--)
++			out.push_back(static_cast<u8>(c >> (i * 8)));
++	};
++	const u8 header[13] = {static_cast<u8>(width >> 24), static_cast<u8>(width >> 16), static_cast<u8>(width >> 8), static_cast<u8>(width),
++		static_cast<u8>(height >> 24), static_cast<u8>(height >> 16), static_cast<u8>(height >> 8), static_cast<u8>(height), 8, 6, 0, 0, 0};
++	chunk("IHDR", header, sizeof(header));
++	chunk("IDAT", z.data(), z.size());
++	chunk("IEND", nullptr, 0);
++	auto fp = FileSystem::OpenManagedCFile(filename.c_str(), "wb");
++	return fp && std::fwrite(out.data(), 1, out.size(), fp.get()) == out.size();
+ }
+ #endif
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
+index 3ae8b84..ffbcb44 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureReplacements.cpp
+@@ -281,6 +281,9 @@ std::optional<TextureName> GSTextureReplacements::ParseReplacementName(const std
+ 
+ std::string GSTextureReplacements::GetGameTextureDirectory()
+ {
++	// ps2-native-recomp: with a chosen pack folder (PS2_TEX_PACK) the dumps go into it, in "dumps", which the loader passes over
++	if (!s_explicit_dir.empty())
++		return s_explicit_dir;
+ 	return Path::Combine(EmuFolders::Textures, s_current_serial);
+ }
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+index 3232ae2..7e61df3 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
+@@ -3538,6 +3538,27 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
+ 	static_cast<GSTextureVK*>(dTex)->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
+ }
+ 
++void GSDeviceVK::DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32])
++{
++	const VkPipeline pipeline = m_scene_light_pipelines[static_cast<int>(pass)];
++	if (pipeline == VK_NULL_HANDLE || !t0 || !target || target->GetFormat() != GSTexture::Format::Color)
++		return;
++	const bool replaces = pass != SceneLightPass::Composite && pass != SceneLightPass::Bloom && pass != SceneLightPass::Lamps;
++	const bool point = pass == SceneLightPass::Effects || pass == SceneLightPass::Lamps;
++	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
++	const GSVector4i dRect = target->GetRect();
++	EndRenderPass();
++	OMSetRenderTargets(target, nullptr, dRect);
++	SetUtilityTexture(t0, point ? m_point_sampler : m_linear_sampler);
++	SetUtilityTexture2(t1);
++	BeginRenderPassForStretchRect(static_cast<GSTextureVK*>(target), dRect, dRect, replaces);
++	SetPipeline(pipeline);
++	SetUtilityPushConstants(params, sizeof(float) * 32);
++	DrawStretchRect(sRect, GSVector4(dRect), target->GetSize());
++	EndRenderPass();
++	SetUtilityTexture2(nullptr);
++}
++
+ void GSDeviceVK::DoFXAA(GSTexture* sTex, GSTexture* dTex)
+ {
+ 	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
+@@ -3992,6 +4013,7 @@ bool GSDeviceVK::CreatePipelineLayouts()
+ 
+ 	dslb.SetPushFlag();
+ 	dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_UTILITY_SAMPLERS, VK_SHADER_STAGE_FRAGMENT_BIT);
++	dslb.AddBinding(1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT); // ps2-native-recomp: SetUtilityTexture2
+ 	if ((m_utility_ds_layout = dslb.Create(dev)) == VK_NULL_HANDLE)
+ 		return false;
+ 	Vulkan::SetObjectName(dev, m_utility_ds_layout, "Convert descriptor layout");
+@@ -4541,6 +4563,37 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
+ 		Vulkan::SetObjectName(m_device, m_shadeboost_pipeline, "Shadeboost pipeline");
+ 	}
+ 
++	// ps2-native-recomp (DoSceneLighting): the passes of the scene lighting shader. Composite adds its colour and multiplies by its alpha,
++	// Bloom adds (red, green, blue); the others replace. Not having one only leaves its effects out.
++	if (const std::optional<std::string> shader = ReadShaderSource("shaders/vulkan/scenelight.glsl"))
++	{
++		static constexpr const char* entries[] = {"ps_effects", "ps_composite", "ps_bright", "ps_blur", "ps_bloom", "ps_lamps"};
++		static_assert(std::size(entries) == static_cast<size_t>(SceneLightPass::Count));
++		VkShaderModule vs = GetUtilityVertexShader(*shader);
++		for (int i = 0; vs != VK_NULL_HANDLE && i < static_cast<int>(SceneLightPass::Count); i++)
++		{
++			VkShaderModule ps = GetUtilityFragmentShader(*shader, entries[i]);
++			if (ps == VK_NULL_HANDLE)
++				continue;
++			gpb.SetVertexShader(vs);
++			gpb.SetFragmentShader(ps);
++			constexpr VkColorComponentFlags rgb = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
++			if (i == static_cast<int>(SceneLightPass::Composite))
++				gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO,
++					VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, rgb);
++			else if (i == static_cast<int>(SceneLightPass::Bloom) || i == static_cast<int>(SceneLightPass::Lamps))
++				gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO,
++					VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD, rgb);
++			else
++				gpb.SetNoBlendingState();
++			m_scene_light_pipelines[i] = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(true), false);
++			gpb.SetNoBlendingState();
++			vkDestroyShaderModule(m_device, ps, nullptr);
++		}
++		if (vs != VK_NULL_HANDLE)
++			vkDestroyShaderModule(m_device, vs, nullptr);
++	}
++
+ 	return true;
+ }
+ 
+@@ -4829,6 +4882,12 @@ void GSDeviceVK::DestroyResources()
+ 		vkDestroyPipeline(m_device, m_fxaa_pipeline, nullptr);
+ 	if (m_shadeboost_pipeline != VK_NULL_HANDLE)
+ 		vkDestroyPipeline(m_device, m_shadeboost_pipeline, nullptr);
++	for (VkPipeline& pipeline : m_scene_light_pipelines)
++	{
++		if (pipeline != VK_NULL_HANDLE)
++			vkDestroyPipeline(m_device, pipeline, nullptr);
++		pipeline = VK_NULL_HANDLE;
++	}
+ 
+ 	for (VkPipeline it : m_cas_pipelines)
+ 	{
+@@ -5178,6 +5237,7 @@ void GSDeviceVK::InitializeState()
+ 		m_tfx_textures[i] = m_null_texture.get();
+ 
+ 	m_utility_texture = m_null_texture.get();
++	m_utility_texture2 = m_null_texture.get();
+ 
+ 	m_point_sampler = GetSampler(GSHWDrawConfig::SamplerSelector::Point());
+ 	if (m_point_sampler)
+@@ -5324,6 +5384,7 @@ void GSDeviceVK::InvalidateCachedState()
+ 	for (u32 i = 0; i < NUM_TFX_TEXTURES; i++)
+ 		m_tfx_textures[i] = m_null_texture.get();
+ 	m_utility_texture = m_null_texture.get();
++	m_utility_texture2 = m_null_texture.get();
+ 	m_current_framebuffer = VK_NULL_HANDLE;
+ 	m_current_render_target = nullptr;
+ 	m_current_depth_target = nullptr;
+@@ -5530,6 +5591,27 @@ void GSDeviceVK::SetUtilityTexture(GSTexture* tex, VkSampler sampler)
+ 	m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
+ }
+ 
++void GSDeviceVK::SetUtilityTexture2(GSTexture* tex)
++{
++	GSTextureVK* vkTex = static_cast<GSTextureVK*>(tex);
++	if (vkTex)
++	{
++		vkTex->CommitClear();
++		vkTex->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
++		vkTex->SetUseFenceCounter(GetCurrentFenceCounter());
++	}
++	else
++	{
++		vkTex = m_null_texture.get();
++	}
++
++	if (m_utility_texture2 == vkTex)
++		return;
++
++	m_utility_texture2 = vkTex;
++	m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
++}
++
+ void GSDeviceVK::SetUtilityPushConstants(const void* data, u32 size)
+ {
+ 	vkCmdPushConstants(GetCurrentCommandBuffer(), m_utility_pipeline_layout,
+@@ -5551,6 +5633,11 @@ void GSDeviceVK::UnbindTexture(GSTextureVK* tex)
+ 		m_utility_texture = m_null_texture.get();
+ 		m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
+ 	}
++	if (m_utility_texture2 == tex)
++	{
++		m_utility_texture2 = m_null_texture.get();
++		m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
++	}
+ 	if (m_current_render_target == tex || m_current_depth_target == tex)
+ 	{
+ 		EndRenderPass();
+@@ -5844,6 +5931,8 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
+ 		Vulkan::DescriptorSetUpdateBuilder dsub;
+ 		dsub.AddCombinedImageSamplerDescriptorWrite(
+ 			VK_NULL_HANDLE, 0, m_utility_texture->GetView(), m_utility_sampler, m_utility_texture->GetVkLayout());
++		dsub.AddCombinedImageSamplerDescriptorWrite(
++			VK_NULL_HANDLE, 1, m_utility_texture2->GetView(), m_utility_sampler, m_utility_texture2->GetVkLayout());
+ 		dsub.PushUpdate(cmdbuf, VK_PIPELINE_BIND_POINT_GRAPHICS, m_utility_pipeline_layout, 0, false);
+ 	}
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
+index c245f34..b862cda 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
+@@ -386,7 +386,7 @@ public:
+ 	{
+ 		NUM_TFX_DYNAMIC_OFFSETS = 2,
+ 		NUM_UTILITY_SAMPLERS = 1,
+-		CONVERT_PUSH_CONSTANTS_SIZE = 96,
++		CONVERT_PUSH_CONSTANTS_SIZE = 128, // ps2-native-recomp: 96 before; the scene lighting pass (scenelight.glsl) takes 32 floats
+ 
+ 		NUM_CAS_PIPELINES = 2,
+ 	};
+@@ -446,6 +446,7 @@ private:
+ 	VkPipeline m_primid_image_setup_pipelines[2][4] = {}; // [depth][datm]
+ 	VkPipeline m_fxaa_pipeline = {};
+ 	VkPipeline m_shadeboost_pipeline = {};
++	std::array<VkPipeline, static_cast<int>(SceneLightPass::Count)> m_scene_light_pipelines = {}; // ps2-native-recomp: DoSceneLighting
+ 
+ 	VkPipeline GetConvertPipeline(ShaderConvertSelector shader) const
+ 	{
+@@ -491,6 +492,7 @@ private:
+ 	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
+ 		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
+ 	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
++	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) final;
+ 	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
+ 
+ 	bool DoCAS(
+@@ -675,6 +677,7 @@ public:
+ 	void SetLineWidth(float width);
+ 
+ 	void SetUtilityTexture(GSTexture* tex, VkSampler sampler);
++	void SetUtilityTexture2(GSTexture* tex); // ps2-native-recomp: binding 1, the same sampler as binding 0
+ 	void SetUtilityPushConstants(const void* data, u32 size);
+ 	void UnbindTexture(GSTextureVK* tex);
+ 
+@@ -769,6 +772,7 @@ private:
+ 	std::array<u32, NUM_TFX_DYNAMIC_OFFSETS> m_tfx_dynamic_offsets{};
+ 
+ 	const GSTextureVK* m_utility_texture = nullptr;
++	const GSTextureVK* m_utility_texture2 = nullptr; // ps2-native-recomp: binding 1 of the utility layout (the scene lighting pass)
+ 	VkSampler m_utility_sampler = VK_NULL_HANDLE;
+ 	VkDescriptorSet m_utility_descriptor_set = VK_NULL_HANDLE;
+ 
+diff --git a/runtime/include/ps2/generated.hpp b/runtime/include/ps2/generated.hpp
+index 5134fe7..50eb541 100644
+--- a/runtime/include/ps2/generated.hpp
++++ b/runtime/include/ps2/generated.hpp
+@@ -14,6 +14,10 @@ namespace ps2 {
+ extern const std::uint64_t *g_live_soft_epoch;
+ #endif
+ 
++void ui_added(Cpu &c);
++void scene_drawn(Cpu &c);   // system.cpp: hands the camera and sun of the frame just drawn to the renderer; only a game with a scene.txt calls it
++void lamp_drawn(Cpu &c, int kind);   // system.cpp: something that gives light (scene.txt "lamp") is drawn this frame   // system.cpp: keeps the shape of 2D pictures in the wide picture; only a game with a ui.txt calls it
++
+ using UnitFn = void (*)(Cpu &, std::uint32_t entry, std::uint32_t depth);
+ 
+ #ifdef __OPTIMIZE__
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index f9c62b2..a05eb83 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -191,6 +191,10 @@ bool parse_press(const std::string &spec, Press &press);
+ bool parse_axis(const std::string &spec, AxisPress &press);
+ bool load_patches(const std::string &path);
+ bool load_widescreen_patches(const std::string &path);
++// ui.txt: where a game's 2D pictures go in the wide picture (ui_added in system.cpp, called by the translated game).
++bool load_ui_list(const std::string &path);
++// scene.txt: where a game keeps its camera and its sun (scene_drawn in system.cpp, called by the translated game), for the renderer's lighting effects.
++bool load_scene_list(const std::string &path);
+ // Widescreen on or off, from any thread: the emulation thread makes the switch at its next frame boundary (Options::wide_patches).
+ // widescreen_wanted() is the latest choice, which may not have reached the picture yet.
+ void set_widescreen(bool on);
+diff --git a/runtime/include/ps2/video.hpp b/runtime/include/ps2/video.hpp
+index 7c15e7a..5a4da91 100644
+--- a/runtime/include/ps2/video.hpp
++++ b/runtime/include/ps2/video.hpp
+@@ -2,6 +2,9 @@
+ #include <cstdint>
+ 
+ namespace ps2 {
++
++// The shape of the wide picture: 16:9, or what PS2_WIDE_ASPECT says ("43:18" or a number; switches.txt can set it).
++float wide_aspect();
+ // Display-only options, independent of emulated GS state and save states.
+ // bit 0: edge antialiasing.
+ // bit 2: sharp enlargement (cubic plus light contrast-adaptive sharpening), the other two bits are not used with it.
+diff --git a/runtime/include/ps2/vu_ops.hpp b/runtime/include/ps2/vu_ops.hpp
+index aa5e42a..86728b7 100644
+--- a/runtime/include/ps2/vu_ops.hpp
++++ b/runtime/include/ps2/vu_ops.hpp
+@@ -1704,6 +1704,17 @@ inline std::uint32_t efu_reciprocal(std::uint32_t x) {
+     return efu_quotient(fp::kOne, x);
+ }
+ 
++// ERCPR gives what DIV gives for 1 / x (fp::div: the quotient cut to 24 bits), without the EFU's own last digit, which is one higher for
++// about half of all numbers. Sub Rebellion's vertex loop takes 1 / w from DIV for one vertex and from ERCPR for the next: when the two
++// differ, the same corner gets two depths, and the layers of its seabed flicker.
++inline std::uint32_t efu_ercpr(std::uint32_t x) {
++    const auto sign = x & fp::kSign;
++    if (!fp::exponent(x)) return sign | fp::kAbs;
++    const auto q = static_cast<std::uint32_t>((std::uint64_t{0x800000u} << 24) / fp::mantissa(x));  // 1 << 24 for a power of two, else below
++    const int high = static_cast<int>(q >> 24);
++    return fp::pack(sign, 253 - static_cast<int>(fp::exponent(x)) + high, q >> high);
++}
++
+ inline std::uint32_t efu_root(std::uint32_t x) {
+     const auto e = fp::exponent(x);
+     if (!e) return 0;
+@@ -1812,7 +1823,7 @@ inline __attribute__((noinline)) void efu_other(Vu0Regs &r, unsigned index, unsi
+     case 0x76: r.p = fp::add(fp::add(fp::add(v.w[0], v.w[1]), v.w[2]), v.w[3]); break;
+     case 0x78: r.p = efu_known<efu_root>(v.w[fsf]); break;
+     case 0x79: r.p = efu_known<efu_inverse_root>(v.w[fsf]); break;
+-    case 0x7A: r.p = efu_known<efu_reciprocal>(v.w[fsf]); break;
++    case 0x7A: r.p = efu_known<efu_ercpr>(v.w[fsf]); break;
+     case 0x7C: r.p = efu_sine(v.w[fsf]); break;
+     case 0x7D: r.p = efu_arctangent(v.w[fsf], fp::kOne); break;
+     case 0x7E: r.p = efu_known<efu_exponential>(v.w[fsf]); break;
+diff --git a/runtime/src/gs/backend.hpp b/runtime/src/gs/backend.hpp
+index 420b4df..a183f69 100644
+--- a/runtime/src/gs/backend.hpp
++++ b/runtime/src/gs/backend.hpp
+@@ -93,6 +93,9 @@ struct Backend {
+     BackendStats (*stats)();
+     double (*busy_ms)();  // the chip's time since the start, with a window or BackendOptions::stats; else 0
+     void (*close)();
++    // The game's camera and sun for the frame whose drawing comes next (gs::post_scene): view, projection and screen matrices, 16 floats
++    // each, then the direction toward the sun, 4 floats. For lighting effects; may be null.
++    void (*scene)(const float *data, std::uint32_t count) = nullptr;
+ };
+ 
+ void offer(const Backend &backend);  // host/main.cpp: one is linked into this program; PS2_GS=<its name> takes it
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 6bdd710..3910907 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -4512,7 +4512,7 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
+     rd.timestampWrites = timestamps;
+     WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
+     const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
+-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++    const float aspect = g_options.widescreen ? ps2::wide_aspect() : 4.0f / 3.0f;
+     const float vw = std::min(w, h * aspect), vh = vw / aspect;
+     wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
+     wgpuRenderPassEncoderSetPipeline(rp, pipeline ? pipeline : g_blit);
+@@ -7938,7 +7938,7 @@ void set_scale(std::uint32_t new_scale) {
+         const std::uint32_t param = display_params(g_last_src, current);
+         push_display(g_last_src, current, param);
+         const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
+-        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++        const float aspect = g_options.widescreen ? ps2::wide_aspect() : 4.0f / 3.0f;
+         const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
+         const std::uint32_t blit[8] = {g_last_src.width * g_scale, g_last_src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+         wgpuQueueWriteBuffer(g_queue, g_blit_params, 0, blit, sizeof blit);
+@@ -8039,7 +8039,7 @@ bool present(const DisplaySource &src) {
+     const std::uint32_t param = display_params(src, current);
+     push_display(src, current, param);
+     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
+-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++    const float aspect = g_options.widescreen ? ps2::wide_aspect() : 4.0f / 3.0f;
+     const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
+     const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+     post::drain();  // the last picture is presented before this one's acquire
+@@ -8240,7 +8240,7 @@ bool present_again() {
+     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
+     // window's size, the picture look and the Deinterlace choice of now
+     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
+-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
++    const float aspect = g_options.widescreen ? ps2::wide_aspect() : 4.0f / 3.0f;
+     const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
+     const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+     wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index 2a27611..01e6fec 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -2439,6 +2439,14 @@ std::uint32_t g_present_frame = 0;
+ 
+ std::uint32_t present_frame() { return g_present_frame; }
+ 
++void post_scene(const float *data, std::uint32_t count) {
++    if (queue::active()) {
++        queue::post(queue::kScene, count, 0, data, count * 4);
++        return;
++    }
++    if (const Backend *b = backend(); b && b->scene) b->scene(data, count);
++}
++
+ void post_present() {
+     const DisplayRegs regs = display_regs();
+     if (backend_on()) {
+@@ -2511,6 +2519,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+         }
+         case queue::kState: serve_state(payload); break;
+         case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
++        case queue::kScene:
++            if (const Backend *b = backend(); b && b->scene && h.arg0 <= 128) {
++                float data[128];
++                std::memcpy(data, payload, h.arg0 * 4);
++                b->scene(data, h.arg0);
++            }
++            break;
+         case queue::kIdle:
+             flush_and_wait();
+             g_idle_done.fetch_add(1);
+diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
+index 95174e5..be4ad34 100644
+--- a/runtime/src/gs/gs.hpp
++++ b/runtime/src/gs/gs.hpp
+@@ -142,5 +142,7 @@ std::uint64_t primitives_drawn();
+ bool backend_is_lost();
+ bool leave_lost_backend(std::string &why);
+ void stats();
++// The game's camera and sun for the frame it has just drawn (scene.txt, system.cpp): on to the renderer, in order with the frame's drawing.
++void post_scene(const float *data, std::uint32_t count);
+ 
+ }
+diff --git a/runtime/src/gs/pcsx2/game_list.cpp b/runtime/src/gs/pcsx2/game_list.cpp
+index 1e84499..1e52a32 100644
+--- a/runtime/src/gs/pcsx2/game_list.cpp
++++ b/runtime/src/gs/pcsx2/game_list.cpp
+@@ -134,6 +134,27 @@ Result set_fix(Options& gs, std::string_view name, std::string_view text, bool o
+ 		return Result::set;
+ 	}
+ 
++	// ps2-native-recomp: texture filtering as PCSX2 names it: 0 nearest, 1 bilinear always, 2 as the game asks (PCSX2's default),
++	// 3 bilinear always except on sprites (smooth 3D surfaces, crisp 2D pictures and text)
++	if (name == "textureFiltering")
++		return ranged(gs.TextureFiltering, value, BiFiltering::Forced_But_Sprite);
++	// ps2-native-recomp: AMD's contrast adaptive sharpening of the finished picture, 1 to 100 (0: off)
++	if (name == "sharpen")
++	{
++		if (value < 0 || value > 100)
++			return Result::value;
++		gs.CASMode = value ? GSCASMode::SharpenOnly : GSCASMode::Disabled;
++		gs.CAS_Sharpness = static_cast<u8>(value);
++		return Result::set;
++	}
++	// ps2-native-recomp: anisotropic filtering (1, 2, 4, 8 or 16), most useful with a texture pack that has mip levels and trilinearFiltering=2
++	if (name == "anisotropy")
++	{
++		if (value != 1 && value != 2 && value != 4 && value != 8 && value != 16)
++			return Result::value;
++		gs.MaxAnisotropy = static_cast<u8>(value);
++		return Result::set;
++	}
+ 	if (name == "trilinearFiltering")
+ 	{
+ 		TriFiltering wanted;
+diff --git a/runtime/src/gs/pcsx2/shim.cpp b/runtime/src/gs/pcsx2/shim.cpp
+index 0a60f54..45bb24d 100644
+--- a/runtime/src/gs/pcsx2/shim.cpp
++++ b/runtime/src/gs/pcsx2/shim.cpp
+@@ -27,6 +27,7 @@
+ #include <cctype>
+ #include <chrono>
+ #include <cstdarg>
++#include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ #include <string>
+@@ -356,6 +357,19 @@ namespace Host
+ {
+ 	std::optional<std::string> ReadEmbeddedShader(const char* filename)
+ 	{
++		// PS2_GS_SHADER_DIR=<pcsx2-gs/bin/resources>: read the shaders from there instead, to try changes to them without a build
++		if (const char* folder = std::getenv("PS2_GS_SHADER_DIR"))
++		{
++			if (std::FILE* f = std::fopen((std::string(folder) + "/" + filename).c_str(), "rb"))
++			{
++				std::string text;
++				char buffer[4096];
++				for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, f)) > 0;)
++					text.append(buffer, n);
++				std::fclose(f);
++				return text;
++			}
++		}
+ 		for (const ShaderFile* file = kShaderFiles; file->name; file++)
+ 		{
+ 			if (!std::strcmp(file->name, filename))
+diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
+index 375ba70..778258c 100644
+--- a/runtime/src/gs/pcsx2/wire.cpp
++++ b/runtime/src/gs/pcsx2/wire.cpp
+@@ -14,6 +14,7 @@
+ #include "GS/Renderers/Common/GSRenderer.h"
+ #include "GS/Renderers/HW/GSTextureCache.h"
+ #include "GS/Renderers/HW/GSTextureReplacements.h"
++#include "GS/Renderers/HW/GSSceneLight.h"
+ #include "PerformanceMetrics.h"
+ #include "SaveState.h"
+ #include "VMManager.h"
+@@ -494,13 +495,23 @@ void switch_pack(bool on)
+ 	GSUpdateConfig(next);
+ }
+ 
++// 16:9, or another wide shape (ps2::wide_aspect) as PCSX2's own custom ratio, which its automatic setting uses.
++static AspectRatioType wide_type()
++{
++	const float wide = ps2::wide_aspect();
++	if (wide < 1.79f)
++		return AspectRatioType::R16_9;
++	EmuConfig.CurrentCustomAspectRatio = wide;
++	return AspectRatioType::RAuto4_3_3_2;
++}
++
+ bool open(const BackendOptions& options)
+ {
+ 	next_loss_run();
+ 	g_tell_lost = options.lost;
+ 	set_loss_calls(options.lost ? on_loss : nullptr, on_closing);
+ 	EmuConfig.GS.UpscaleMultiplier = options.scale;
+-	EmuConfig.GS.AspectRatio = options.widescreen ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
++	EmuConfig.GS.AspectRatio = options.widescreen ? wide_type() : AspectRatioType::R4_3;
+ 	EmuConfig.CurrentAspectRatio = EmuConfig.GS.AspectRatio; // the one the present reads
+ 	EmuConfig.GS.FXAA = false;
+ 	// PS2_NO_DEINTERLACE (as for the other renderers): each field as it is, without the half-height field's offset of one line on
+@@ -512,6 +523,14 @@ bool open(const BackendOptions& options)
+ 	const std::string pack = pack_folder();
+ 	GSTextureReplacements::SetExplicitDirectory(pack);
+ 	EmuConfig.GS.LoadTextureReplacements = !pack.empty();
++	// PS2_TEX_DUMP=1 with a pack folder: each texture the game shows is saved once, as PCSX2 names it, in <pack>/dumps (PNG), to make a pack from
++	if (const char* dump = std::getenv("PS2_TEX_DUMP"); dump && *dump && std::strcmp(dump, "0") != 0 && !pack.empty())
++	{
++		EmuConfig.GS.DumpReplaceableTextures = true;
++		EmuConfig.GS.DumpReplaceableMipmaps = false;
++		EmuConfig.GS.DumpTexturesWithFMVActive = false;
++		std::fprintf(stderr, "[gs] texture dump: the game's textures go into the folder dumps in the pack folder\n");
++	}
+ 	ps2::set_tex_pack_loaded(false);
+ 	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
+ 	const char* list = std::getenv("PS2_GS_LIST");
+@@ -773,7 +792,7 @@ std::uint32_t set_scale(std::uint32_t scale)
+ 
+ void set_widescreen(bool wide)
+ {
+-	const AspectRatioType now = wide ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
++	const AspectRatioType now = wide ? wide_type() : AspectRatioType::R4_3;
+ 	if (EmuConfig.CurrentAspectRatio == now)
+ 		return;
+ 	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
+@@ -989,6 +1008,12 @@ BackendStats stats()
+ 	return s;
+ }
+ 
++// The game's camera and sun for the lighting effects (gs::post_scene)
++void scene(const float* data, std::uint32_t count)
++{
++	GSSetSceneInfo(data, count);
++}
++
+ void close()
+ {
+ 	g_guard.tell();
+@@ -1000,7 +1025,7 @@ void close()
+ const Backend& backend()
+ {
+ 	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,
+-		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close};
++		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close, scene};
+ 	return b;
+ }
+ 
+diff --git a/runtime/src/gs/queue.hpp b/runtime/src/gs/queue.hpp
+index b55cf94..c30c17d 100644
+--- a/runtime/src/gs/queue.hpp
++++ b/runtime/src/gs/queue.hpp
+@@ -7,7 +7,7 @@
+ 
+ namespace ps2::gs::queue {
+ 
+-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kDownloadTrip, kIdle, kRegisters, kRenderer };
++enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kDownloadTrip, kIdle, kRegisters, kRenderer, kScene };
+ 
+ enum class Role { Emulation, Vu, Render };
+ 
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 3199dc0..4a2db16 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -31,6 +31,7 @@
+ #include "ps2/video.hpp"
+ 
+ #ifdef __EMSCRIPTEN__
++#include <cmath>
+ #include <emscripten.h>
+ #endif
+ 
+@@ -42,6 +43,7 @@
+ #include <atomic>
+ #include <cctype>
+ #include <chrono>
++#include <bit>
+ #include <cstdio>
+ #include <cstring>
+ #include <fstream>
+@@ -318,6 +320,62 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+ std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
+ std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
+ 
++// Lines of the widescreen list with place 8 or 9 change a float the game itself sets again and again (another one for each stage), with
++// the switch on or off: 8 multiplies it, 9 moves it toward 1 (1 - (1 - x) * factor, a fog start given as a share of the depth range).
++// The low 12 bits of a written value carry a mark, so a value that comes back out of a saved state is not changed a second time.
++// A line with place 10 is their safety: its address holds the game's pointer into the draw list it is filling, the high half of its value
++// is the address of the table of the two list buffers (start, flags) and the low half a size. While the list is longer than that, and for
++// ten seconds after, the game's own values are put back, because a longer view makes the list longer and a full buffer ends the game.
++std::vector<std::uint32_t> g_scaled_original;
++int g_scaled_rest = 0;
++
++void apply_scaled() {
++    constexpr std::uint32_t kMark = 0x5A5u;
++    const std::vector<Patch> &list = g_options.wide_patches;
++    g_scaled_original.resize(list.size());
++    for (const Patch &p : list) {
++        if (p.place != 10) continue;
++        const std::uint32_t at = ld32(p.address), table = static_cast<std::uint32_t>(p.value >> 32), limit = static_cast<std::uint32_t>(p.value);
++        std::uint32_t start = 0;
++        for (std::uint32_t i = 0; i < 2; ++i)
++            if (const std::uint32_t b = ld32(table + i * 8); b <= at) start = std::max(start, b);
++        if (start && at - start > limit) {
++            if (!g_scaled_rest) std::fprintf(stderr, "[wide] frame %llu: the draw list holds %u KB, back to the game's own view distance for a while\n", static_cast<unsigned long long>(g_frames), (at - start) >> 10);
++            g_scaled_rest = 600;
++        } else if (g_scaled_rest) --g_scaled_rest;
++    }
++    for (std::size_t i = 0; i < list.size(); ++i) {
++        const Patch &p = list[i];
++        if ((p.place != 8 && p.place != 9 && p.place != 12) || p.bytes != 4) continue;   // 12: as 8, but never put back by the safety
++        const std::uint32_t word = ld32(p.address);
++        const bool ours = (word & 0xFFFu) == kMark;
++        const float value = std::bit_cast<float>(word), factor = std::bit_cast<float>(static_cast<std::uint32_t>(p.value));
++        if (!(value > 0.0f) || !(value < 1.0e6f) || (p.place == 9 && !(value < 1.0f)) || !(factor > 0.0f)) continue;  // not set yet
++        if (ours && !g_scaled_original[i])  // out of a saved state: what the game had set, worked out backwards
++            g_scaled_original[i] = std::bit_cast<std::uint32_t>(p.place == 9 ? 1.0f - (1.0f - value) / factor : value / factor);
++        if (g_scaled_rest && p.place != 12) {
++            if (ours) st32(p.address, g_scaled_original[i]);
++            continue;
++        }
++        if (ours) continue;
++        g_scaled_original[i] = word;
++        const float scaled = p.place == 9 ? 1.0f - (1.0f - value) * factor : value * factor;
++        st32(p.address, (std::bit_cast<std::uint32_t>(scaled) & ~0xFFFu) | kMark);
++    }
++    // place 11: a float in an object the game makes at run time: the address holds the pointer to it, the value's high half is the
++    // float's place in the object and its low half the factor. Negative values too (a camera offset behind and above).
++    for (const Patch &p : list) {
++        if (p.place != 11 || p.bytes != 4) continue;
++        const std::uint32_t object = ld32(p.address);
++        if (object < 0x100000u || object >= 0x2000000u) continue;
++        const std::uint32_t at = object + static_cast<std::uint32_t>(p.value >> 32);
++        const std::uint32_t word = ld32(at);
++        const float value = std::bit_cast<float>(word), factor = std::bit_cast<float>(static_cast<std::uint32_t>(p.value));
++        if ((word & 0xFFFu) == kMark || !(std::fabs(value) > 1.0e-3f) || !(std::fabs(value) < 1.0e6f) || !(factor > 0.0f)) continue;
++        st32(at, (std::bit_cast<std::uint32_t>(value * factor) & ~0xFFFu) | kMark);
++    }
++}
++
+ void apply_patches(bool boot) {
+     const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
+     if (wide >= 0 && (wide != 0) != g_options.widescreen) {
+@@ -333,10 +391,12 @@ void apply_patches(bool boot) {
+         if (boot ? p.place == 1 : p.place == 0) continue;
+         write_patch_word(p.address, p.bytes, p.value);
+     }
++    if (!boot) apply_scaled();
+     // after the plain patches, so a widescreen word wins over a plain patch of the same word (an old patches.txt with the 16:9 line)
+     if (g_wide_original.size() == g_options.wide_patches.size())
+         for (std::size_t i = 0; i < g_options.wide_patches.size(); ++i) {
+             const Patch &p = g_options.wide_patches[i];
++            if (p.place >= 8) continue;  // apply_scaled
+             write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
+         }
+ }
+@@ -1621,22 +1681,337 @@ bool load_patches(const std::string &path) {
+ }
+ 
+ bool load_widescreen_patches(const std::string &path) {
++    // place address bytes value [switch]. With a switch (the name of a PS2_ setting, e.g. from switches.txt) the line is a choice: its
++    // factor is that setting's number, and the line is left out when the setting is not there, not a number, or 1.
+     std::FILE *f = os::open(path, "r");
+     if (!f) return false;
+-    unsigned place = 0, bytes = 0;
+-    unsigned long address = 0;
+-    unsigned long long value = 0;
+-    while (std::fscanf(f, "%u %lx %u %llx", &place, &address, &bytes, &value) == 4)
++    char line[512];
++    while (std::fgets(line, sizeof line, f)) {
++        unsigned place = 0, bytes = 0;
++        unsigned long address = 0;
++        unsigned long long value = 0;
++        char name[128] = {};
++        const int got = std::sscanf(line, "%u %lx %u %llx %127s", &place, &address, &bytes, &value, name);
++        if (got < 4) continue;
++        if (got == 5 && name[0] != '#') {
++            const std::string setting = os::env(name);
++            char *end = nullptr;
++            const float factor = setting.empty() ? 0.0f : std::strtof(setting.c_str(), &end);
++            if (setting.empty() || !end || *end || !(factor > 0.0f) || factor == 1.0f || factor > 16.0f) continue;
++            std::fprintf(stderr, "[wide] %s=%g: line for %08lx in\n", name, static_cast<double>(factor), address);
++            if (place == 13) {
++                // a picture sized for the field of view (the high half: its angle in degrees, which the setting multiplies) grows with it
++                const float angle = std::bit_cast<float>(static_cast<std::uint32_t>(value >> 32)) * 3.14159265f / 360.0f;
++                const float grow = std::tan(angle * factor) / std::tan(angle);
++                if (!(angle > 0.0f) || !(angle * factor < 1.5f)) continue;
++                bool merged = false;
++                for (Patch &q : g_options.wide_patches)
++                    if (q.address == address && q.bytes == 4 && (q.place == 1 || q.place == 12)) {   // an earlier line for the same float
++                        const std::uint32_t low = static_cast<std::uint32_t>(q.value);
++                        q.value = (q.value & ~0xFFFFFFFFull) | std::bit_cast<std::uint32_t>(std::bit_cast<float>(low) * grow);
++                        merged = true;
++                    }
++                if (!merged) g_options.wide_patches.push_back({12, 4, static_cast<std::uint32_t>(address), std::bit_cast<std::uint32_t>(grow)});
++                continue;
++            }
++            value = (value & ~0xFFFFFFFFull) | std::bit_cast<std::uint32_t>(factor);
++        }
+         g_options.wide_patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
++    }
+     std::fclose(f);
+     return true;
+ }
+ 
++// ---- 2D pictures in the wide picture ------------------------------------------------------------------------------------------------
++// A widened picture stretches everything the game draws in 2D. A game with a ui.txt gets that put right: the build calls ui_added() at the
++// start of the function that takes the game's finished drawing packets (scripts/ui_hook.py), the return addresses on the stack tell which
++// part of the game made the packet, and its corners move toward the left edge, the right edge, the middle, or the spot it marks.
++namespace {
++struct UiFrame { std::uint32_t begin, end, size, ra; };
++struct UiRule { std::uint32_t begin, end; char where; };
++std::vector<UiFrame> g_ui_frames;
++std::vector<UiRule> g_ui_rules;
++std::vector<UiFrame> g_ui_position;   // size: the register
++
++template <class T> const T *ui_find(const std::vector<T> &list, std::uint32_t at) {
++    for (auto i = list.rbegin(); i != list.rend(); ++i)   // a later line wins
++        if (at >= i->begin && at < i->end) return &*i;
++    return nullptr;
++}
++
++// Calls f(address of a corner's x) for each corner in the GIF data; flat: no texture on any of it.
++template <class F> void ui_corners(std::uint32_t at, std::uint32_t end, bool &flat, F f) {
++    while (at + 16 <= end) {
++        const std::uint64_t tag = ld64(at), regs = ld64(at + 8);
++        at += 16;
++        const std::uint32_t loops = tag & 0x7FFFu, mode = (tag >> 58) & 3u;
++        const std::uint32_t count = (tag >> 60) ? static_cast<std::uint32_t>(tag >> 60) : 16u;
++        if (loops && ((tag >> 46) & 1u) && ((tag >> 51) & 1u)) flat = false;   // PRIM in the tag, with TME
++        const std::uint32_t step = mode == 0 ? 16u : 8u;
++        if (mode >= 2) { at += loops * 16; continue; }
++        for (std::uint32_t i = 0; i < loops * count; ++i) {
++            const std::uint32_t where = at + i * step;
++            if (where + step > end) return;
++            std::uint32_t reg = (regs >> ((i % count) * 4)) & 0xFu;
++            if (reg == 14 && mode == 0) reg = static_cast<std::uint32_t>(ld64(where + 8)) & 0xFFu;
++            if (reg == 0 && ((ld64(where) >> 4) & 1u)) flat = false;
++            if (reg == 4 || reg == 5 || reg == 12 || reg == 13) f(where);
++        }
++        at += (loops * count * step + 15u) & ~15u;
++    }
++}
++
++// What lay outside the 4:3 picture was never seen: a sprite (two corners, one texture coordinate each) is cut back to it, so a wider
++// picture shows no more of a screen than the TV did. Only REGLIST tags of one sprite, which is how this game sends its 2D pictures.
++void ui_clip(std::uint32_t at, std::uint32_t end, std::int32_t lo, std::int32_t hi) {
++    while (at + 16 <= end) {
++        const std::uint64_t tag = ld64(at), regs = ld64(at + 8);
++        at += 16;
++        const std::uint32_t loops = tag & 0x7FFFu, mode = (tag >> 58) & 3u;
++        const std::uint32_t count = (tag >> 60) ? static_cast<std::uint32_t>(tag >> 60) : 16u;
++        const std::uint32_t step = mode == 0 ? 16u : 8u;
++        if (mode >= 2) { at += loops * 16; continue; }
++        const std::uint32_t size = (loops * count * step + 15u) & ~15u;
++        if (mode == 1 && loops == 1 && at + size <= end) {
++            std::uint32_t uv = 0, xy[2] = {}, tex[2] = {};
++            int vertices = 0;
++            bool sprite = (tag >> 47) & 1u ? ((tag >> 47) & 7u) == 6u : false;
++            for (std::uint32_t i = 0; i < count; ++i) {
++                const std::uint32_t where = at + i * 8, reg = (regs >> (i * 4)) & 0xFu;
++                if (reg == 0) sprite = (ld64(where) & 7u) == 6u;
++                else if (reg == 3) uv = where;
++                else if ((reg == 4 || reg == 5 || reg == 12 || reg == 13) && vertices < 2) { xy[vertices] = where; tex[vertices] = uv; uv = 0; ++vertices; }
++            }
++            if (sprite && vertices == 2) {
++                const std::int32_t x0 = ld16(xy[0]), x1 = ld16(xy[1]);
++                if (std::max(x0, x1) <= lo || std::min(x0, x1) >= hi) {
++                    st16(xy[1], static_cast<std::uint16_t>(x0));   // nothing of it was on the screen: no width
++                } else if (x0 != x1 && (std::min(x0, x1) < lo || std::max(x0, x1) > hi)) {
++                    const std::int32_t u0 = tex[0] ? ld16(tex[0]) & 0x3FFF : 0, u1 = tex[1] ? ld16(tex[1]) & 0x3FFF : 0;
++                    for (int k = 0; k < 2; ++k) {
++                        const std::int32_t x = k ? x1 : x0, cut = std::clamp(x, lo, hi);
++                        if (cut == x) continue;
++                        st16(xy[k], static_cast<std::uint16_t>(cut));
++                        if (tex[0] && tex[1]) {
++                            const double t = static_cast<double>(cut - x0) / (x1 - x0);
++                            const std::int32_t u = static_cast<std::int32_t>(std::lround(u0 + (u1 - u0) * t));
++                            st16(tex[k], static_cast<std::uint16_t>((ld16(tex[k]) & 0xC000u) | (static_cast<std::uint32_t>(std::clamp(u, 0, 0x3FFF)))));
++                        }
++                    }
++                }
++            }
++        }
++        at += size;
++    }
++}
++}  // namespace
++
++bool load_ui_list(const std::string &path) {
++    std::FILE *f = os::open(path, "r");
++    if (!f) return false;
++    char line[256];
++    while (std::fgets(line, sizeof line, f)) {
++        unsigned long a = 0, b = 0;
++        unsigned c = 0, d = 0;
++        char where = 0;
++        if (std::sscanf(line, "f %lx %lx %u %u", &a, &b, &c, &d) == 4) g_ui_frames.push_back({static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), c, d});
++        else if (std::sscanf(line, "r %lx %lx %c", &a, &b, &where) == 3) g_ui_rules.push_back({static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), where});
++        else if (std::sscanf(line, "p %lx %lx %u", &a, &b, &c) == 3 && c < 32) g_ui_position.push_back({static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), c, 0});
++    }
++    std::fclose(f);
++    return !g_ui_rules.empty();
++}
++
++// scene.txt: the function the game calls once a frame when its 3D scene is drawn ("h <address>", for the build), and where the camera and
++// the sun are then: "view", "proj" and "screen" (4x4 float matrices, rows of four), "light" (the direction toward the sun, three floats).
++// scene_drawn() hands them to the renderer in order with that frame's drawing, for lighting effects that work in 3D (PS2_SHADOWS, PS2_GODRAYS).
++// One more kind of line, also a function the build hooks:
++//   lamp <function> <position> <size> <colour> <reach> [<red> <green> <blue>]
++//       the function draws something that gives light, its object in a0: the offsets (hex) of its position (three floats in the world),
++//       its size (a float; the light reaches <reach> times that) and its colour (three bytes, 128 = full; 0 = none, then the colour given,
++//       0 to 1). Each frame's lamps go to the renderer with the scene (PS2_LAMPS).
++namespace {
++struct SceneList {
++    std::uint32_t view = 0, proj = 0, screen = 0, light = 0;
++};
++SceneList g_scene;
++
++struct LampKind {
++    std::uint32_t position = 0, size = 0, colour = 0;
++    float reach = 1.0f, red = 1.0f, green = 0.7f, blue = 0.4f;
++};
++std::vector<LampKind> g_lamp_kinds;
++
++struct Lamp {
++    float x, y, z, radius, red, green, blue, strength;
++};
++constexpr std::size_t kMaxLamps = 8;
++Lamp g_lamps[kMaxLamps];
++std::size_t g_lamp_count = 0;
++
++float word_float(std::uint32_t at) {
++    const std::uint32_t word = ld32(at);
++    float value;
++    std::memcpy(&value, &word, 4);
++    return value;
++}
++}  // namespace
++
++bool load_scene_list(const std::string &path) {
++    std::FILE *f = os::open(path, "r");
++    if (!f) return false;
++    char line[256], name[16];
++    unsigned long at = 0;
++    while (std::fgets(line, sizeof line, f)) {
++        if (std::sscanf(line, "%15s %lx", name, &at) != 2) continue;
++        const std::string key = name;
++        const std::uint32_t a = static_cast<std::uint32_t>(at);
++        if (key == "view") g_scene.view = a;
++        else if (key == "proj") g_scene.proj = a;
++        else if (key == "screen") g_scene.screen = a;
++        else if (key == "light") g_scene.light = a;
++        else if (key == "lamp") {
++            unsigned long function = 0, position = 0, size = 0, colour = 0;
++            LampKind kind;
++            const int got = std::sscanf(line, "lamp %lx %lx %lx %lx %f %f %f %f", &function, &position, &size, &colour, &kind.reach,
++                                        &kind.red, &kind.green, &kind.blue);
++            if (got >= 5) {
++                kind.position = static_cast<std::uint32_t>(position);
++                kind.size = static_cast<std::uint32_t>(size);
++                kind.colour = static_cast<std::uint32_t>(colour);
++                g_lamp_kinds.push_back(kind);
++            }
++        }
++    }
++    std::fclose(f);
++    if (!g_scene.view || !g_scene.proj || !g_scene.screen || !g_scene.light) g_scene = {};
++    return g_scene.view != 0;
++}
++
++void scene_drawn(Cpu &) {
++    if (!g_scene.view || !gs::backend_on()) {
++        g_lamp_count = 0;
++        return;
++    }
++    // view, projection, screen, the sun; the number of lamps, then each one's position, reach, colour and strength
++    float data[53 + kMaxLamps * 8];
++    auto read = [&](float *to, std::uint32_t at, int count) {
++        for (int i = 0; i < count; ++i) to[i] = word_float(at + 4u * static_cast<std::uint32_t>(i));
++    };
++    read(data, g_scene.view, 16);
++    read(data + 16, g_scene.proj, 16);
++    read(data + 32, g_scene.screen, 16);
++    read(data + 48, g_scene.light, 4);
++    data[52] = static_cast<float>(g_lamp_count);
++    if (g_lamp_count && std::getenv("PS2_LAMPS_LOG"))
++        std::fprintf(stderr, "[lamps] frame %llu: %zu, the first at %.0f %.0f %.0f reach %.0f colour %.2f %.2f %.2f\n",
++                     static_cast<unsigned long long>(g_frames), g_lamp_count, g_lamps[0].x, g_lamps[0].y, g_lamps[0].z, g_lamps[0].radius,
++                     g_lamps[0].red, g_lamps[0].green, g_lamps[0].blue);
++    std::memcpy(data + 53, g_lamps, g_lamp_count * sizeof(Lamp));
++    gs::post_scene(data, static_cast<std::uint32_t>(53 + g_lamp_count * 8));
++    g_lamp_count = 0;
++}
++
++void lamp_drawn(Cpu &c, int kind_index) {
++    if (kind_index < 0 || static_cast<std::size_t>(kind_index) >= g_lamp_kinds.size()) return;
++    const LampKind &kind = g_lamp_kinds[static_cast<std::size_t>(kind_index)];
++    const std::uint32_t object = c.r[4].w[0];
++    if (object < 0x100000u || object >= 0x2000000u) return;
++    Lamp lamp;
++    lamp.x = word_float(object + kind.position);
++    lamp.y = word_float(object + kind.position + 4);
++    lamp.z = word_float(object + kind.position + 8);
++    lamp.radius = std::fabs(word_float(object + kind.size)) * kind.reach;
++    if (!std::isfinite(lamp.x + lamp.y + lamp.z + lamp.radius) || lamp.radius < 1.0f || lamp.radius > 20000.0f) return;
++    if (kind.colour) {
++        // the sprite's tint: its hue when it has one; a grey tint (most blasts: a white tint on an orange picture) takes the kind's colour
++        const std::uint32_t rgb = ld32(object + kind.colour);
++        const float r = static_cast<float>(rgb & 0xFF), g = static_cast<float>((rgb >> 8) & 0xFF), b = static_cast<float>((rgb >> 16) & 0xFF);
++        const float top = std::max(r, std::max(g, b)), low = std::min(r, std::min(g, b));
++        if (top < 1.0f) return;
++        const float level = std::min(top / 128.0f, 1.0f);
++        if (low > top * 0.85f) {
++            lamp.red = kind.red * level;
++            lamp.green = kind.green * level;
++            lamp.blue = kind.blue * level;
++        } else {
++            lamp.red = r / top * level;
++            lamp.green = g / top * level;
++            lamp.blue = b / top * level;
++        }
++    } else {
++        lamp.red = kind.red;
++        lamp.green = kind.green;
++        lamp.blue = kind.blue;
++    }
++    lamp.strength = 1.0f;
++    if (g_lamp_count < kMaxLamps) {
++        g_lamps[g_lamp_count++] = lamp;
++        return;
++    }
++    // full: the biggest lights count most
++    std::size_t smallest = 0;
++    for (std::size_t i = 1; i < kMaxLamps; ++i)
++        if (g_lamps[i].radius < g_lamps[smallest].radius) smallest = i;
++    if (lamp.radius > g_lamps[smallest].radius) g_lamps[smallest] = lamp;
++}
++
++void ui_added(Cpu &c) {
++    if (!g_options.widescreen || g_ui_rules.empty() || c.r[6].w[0] != c.r[7].w[0]) return;   // one packet, not a chain of them
++    std::uint32_t ra = c.r[31].w[0], sp = c.r[29].w[0];
++    const UiFrame *place = ui_find(g_ui_position, ra);
++    const std::int32_t position = place ? static_cast<std::int16_t>(c.r[place->size].w[0]) : 0;
++    char where = 0;
++    for (int depth = 0; depth < 12; ++depth) {
++        if (const UiRule *r = ui_find(g_ui_rules, ra)) {
++            where = r->where;
++            if (where != 'C') break;
++        }
++        const UiFrame *f = ui_find(g_ui_frames, ra);
++        if (!f) break;
++        ra = ld32(sp + f->ra);
++        sp += f->size;
++    }
++    if (!where) return;
++    const std::uint32_t packet = c.r[6].w[0], data = packet + 16, end = data + (ld32(packet) & 0xFFFFu) * 16;
++    if ((ld32(packet + 12) >> 25) != 0x28u) return;   // DIRECT or DIRECTHL behind the DMA tag
++    constexpr std::int32_t kMiddle = 2048 * 16, kHalf = 256 * 16;
++    bool flat = true;
++    std::int32_t low = 0xFFFF, high = 0;
++    ui_corners(data, end, flat, [&](std::uint32_t at) { const std::int32_t x = ld16(at); low = std::min(low, x); high = std::max(high, x); });
++    if (low > high || (flat && low <= kMiddle - kHalf && high >= kMiddle + kHalf)) return;   // nothing, or a plain shade over the whole picture
++    if (where == 'N') {   // a layer over the whole picture (noise) fills the wide one too; the rest of such a screen keeps its shape
++        if (low <= kMiddle - kHalf && high >= kMiddle + kHalf) return;
++        where = 'C';
++    }
++    static const bool log = !os::env("PS2_UI_LOG").empty();
++    if (log) std::fprintf(stderr, "[ui] frame %llu %c x %.1f..%.1f ra %08x flat %d\n", static_cast<unsigned long long>(g_frames), where, (low - kMiddle) / 16.0, (high - kMiddle) / 16.0, c.r[31].w[0], flat);
++    if (where != 'P') ui_clip(data, end, kMiddle - kHalf, kMiddle + kHalf);
++    std::int32_t still = kMiddle;
++    if (where == 'L') still = kMiddle - kHalf;
++    else if (where == 'R') still = kMiddle + kHalf;
++    else if (where == 'P') still = place ? kMiddle + position * 16 : (low + high) / 2;
++    static const float shrink = (4.0f / 3.0f) / wide_aspect();
++    ui_corners(data, end, flat, [&](std::uint32_t at) {
++        st16(at, static_cast<std::uint16_t>(still + static_cast<std::int32_t>(std::lround(static_cast<float>(static_cast<std::int32_t>(ld16(at)) - still) * shrink))));
++    });
++}
++
+ void set_widescreen(bool on) {
+     if (g_options.widescreen_built) return;   // the 16:9 patch is part of the game: only the picture would change
+     g_wide_request.store(on ? 1 : 0);
+ }
+ 
++float wide_aspect() {
++    static const float value = [] {
++        const std::string text = os::env("PS2_WIDE_ASPECT");
++        float a = 0.0f, b = 1.0f;
++        if (std::sscanf(text.c_str(), "%f:%f", &a, &b) >= 1 && b > 0.0f && a / b >= 1.0f && a / b <= 4.0f) return a / b;
++        return 16.0f / 9.0f;
++    }();
++    return value;
++}
++
+ bool widescreen_wanted() {
+     const int asked = g_wide_request.load();
+     return asked >= 0 ? asked != 0 : g_options.widescreen;
+diff --git a/scripts/port.sh b/scripts/port.sh
+index d08b71f..3f32f1e 100755
+--- a/scripts/port.sh
++++ b/scripts/port.sh
+@@ -279,6 +279,8 @@ translate() {
+   local programs=()
+   [ ! -d "$game/programs" ] || programs=(--programs "$game/programs")
+   "$tools/eerecomp" "$elf" --entries "$game/entries.txt" "${modules[@]}" "${overlays[@]}" "${programs[@]}" "${toggles[@]}" --out "$generated" | tail -1
++  [ ! -f "$game/ui.txt" ] || "${py[@]}" -I "$here/ui_hook.py" "$game/ui.txt" "$generated"
++  [ ! -f "$game/scene.txt" ] || "${py[@]}" -I "$here/scene_hook.py" "$game/scene.txt" "$generated"
+ }
+ 
+ echo "== [3/6] machine code to C++"
+diff --git a/scripts/scene_hook.py b/scripts/scene_hook.py
+new file mode 100644
+index 0000000..c8240d1
+--- /dev/null
++++ b/scripts/scene_hook.py
+@@ -0,0 +1,41 @@
++# Adds the hooks that games/<name>/scene.txt names to a translated game (system.cpp):
++#   h <function>         ps2::scene_drawn(): the frame's 3D scene is drawn
++#   lamp <function> ...  ps2::lamp_drawn(): the function draws something that gives light (its object in a0)
++import glob, re, sys
++
++listing, folder = sys.argv[1:3]
++hooks = []
++lamps = 0
++for line in open(listing, encoding='utf-8'):
++    words = line.split()
++    if len(words) < 2 or words[0].startswith('#'):
++        continue
++    try:
++        address = int(words[1], 16)
++    except ValueError:
++        continue
++    if words[0] == 'h':
++        hooks.append((address, 'ps2::scene_drawn(c);', 'the camera and sun of each frame go to the renderer'))
++    elif words[0] == 'lamp':
++        hooks.append((address, 'ps2::lamp_drawn(c, %d);' % lamps, 'lamp %d' % lamps))
++        lamps += 1
++
++units = {name: None for name in glob.glob(folder + '/unit_*.cpp')}
++for address, call, what in hooks:
++    label = re.compile(r'^(L_%08X:)(\r?\n)' % address, re.M)
++    found = False
++    for name in units:
++        if units[name] is None:
++            with open(name, encoding='utf-8', newline='') as f:
++                units[name] = f.read()
++        text = units[name]
++        match = label.search(text)
++        if not match:
++            continue
++        found = True
++        if call in text[match.end():match.end() + 200]:
++            continue
++        units[name] = text[:match.end()] + '    ' + call + match.group(2) + text[match.end():]
++        with open(name, 'w', encoding='utf-8', newline='') as f:
++            f.write(units[name])
++    print('scene.txt: ' + (what if found else 'L_%08X not found' % address))
+diff --git a/scripts/ui_hook.py b/scripts/ui_hook.py
+new file mode 100644
+index 0000000..5b651ec
+--- /dev/null
++++ b/scripts/ui_hook.py
+@@ -0,0 +1,19 @@
++# Adds the call of ps2::ui_added() to a translated game: games/<name>/ui.txt names the function ("h <address>").
++import glob, re, sys
++
++listing, folder = sys.argv[1:3]
++for address in re.findall(r'^h ([0-9a-fA-F]+)', open(listing, encoding='utf-8').read(), re.M):
++    label = re.compile(r'^(L_%08X:)(\r?\n)' % int(address, 16), re.M)
++    found = False
++    for name in glob.glob(folder + '/unit_*.cpp'):
++        with open(name, encoding='utf-8', newline='') as f:
++            text = f.read()
++        match = label.search(text)
++        if not match:
++            continue
++        found = True
++        if 'ps2::ui_added(c);' in text[match.end():match.end() + 40]:
++            continue
++        with open(name, 'w', encoding='utf-8', newline='') as f:
++            f.write(text[:match.end()] + '    ps2::ui_added(c);' + match.group(2) + text[match.end():])
++    print('ui.txt: ' + ('the 2D pictures of this game keep their shape in the wide picture' if found else 'L_%08X not found' % int(address, 16)))

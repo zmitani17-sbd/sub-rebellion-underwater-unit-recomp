@@ -1,0 +1,39 @@
+# Sub Rebellion: 21:9 picture (3440x1440). F1, Widescreen switches between this and the 4:3 original.
+PS2_WIDE_ASPECT=43:18
+# Text, menus and HUD redrawn sharper from the game's own letters (PCSX2 renderer only). 0 = the original look.
+PS2_SHARP_TEXT=1
+# In the wide picture the HUD, text and menus keep their 4:3 shape (ui.txt). 0 = stretched as before.
+PS2_UI_FIT=1
+# HD textures (made with texture-pack/, not included here; set the folder to yours): the game's own textures enlarged 4x, true to the originals; light and caustic patterns stay as they are. 0 = the original textures.
+PS2_TEX_PACK=C:\path\to\ps2-native-recomp\games\Sub-Rebellion\hd-textures
+# PCSX2 renderer: 16x anisotropic filtering (distant seabed shimmers less). Add ,sharpen=50 (1 to 100) to sharpen the final picture.
+PS2_GS_FIXES=anisotropy=16
+# Lighting for the 3D picture (PCSX2 renderer), each a strength in percent, 0 = off. They fade out with the game's fog and leave the HUD alone.
+# Ambient occlusion: soft shading in creases and where things meet. PS2_AO_RADIUS is its reach in pixels of the PS2's picture.
+PS2_AO=70
+PS2_AO_RADIUS=8
+# Shadows from the game's sun: buildings, rocks, the sub and enemies shade what lies behind them. PS2_SHADOW_LENGTH: reach (500 if not set).
+PS2_SHADOWS=80
+# Light shafts through the water, strongest looking toward the sun, blocked by buildings and rocks. PS2_GODRAY_STREAKS: how much the
+# waves break them into columns, in percent.
+PS2_GODRAYS=45
+PS2_GODRAY_STREAKS=75
+# The water's surface seen from below mirrors the seabed, buildings and the sub, as real water does past a steep angle.
+PS2_REFLECTIONS=70
+# The sun's highlights on the sub, enemies and nearby buildings where they face it (none in shadow).
+PS2_GLINTS=70
+# Water colour with depth: things deeper than you darker, shallower brighter, distant ones toward the water's hue.
+PS2_WATER_COLOUR=50
+# A soft glow around bright parts (light beams, the surface, explosions). PS2_BLOOM_THRESHOLD: where it starts, in percent of full brightness.
+PS2_BLOOM=35
+PS2_BLOOM_THRESHOLD=75
+# Light from explosions and torpedo blasts on the seabed, buildings and the sub, and a glow in the water around them.
+PS2_LAMPS=80
+# Light ripples on the seabed fade inside shadows (the light that makes them cannot reach there); percent of how fully.
+PS2_CAUSTICS=80
+# The lighting is worked out at half size when the picture is 3x the PS2's or more (a quarter of the work, no visible loss at 8x).
+# PS2_LIGHT_HALF=0 always full size, 1 always half.
+# Camera (1 = as the game has it). FOV 1.1 = a 10% wider view; lock-on then also reaches 10% further to the sides.
+# BACK 1.25 = the chase camera 25% further behind and above the sub. Both change only what you see.
+PS2_CAMERA_FOV=1
+PS2_CAMERA_BACK=1

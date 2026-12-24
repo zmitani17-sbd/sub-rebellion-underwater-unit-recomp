@@ -1,0 +1,111 @@
+# Sub Rebellion on ps2-native-recomp: playable, with enhancements
+
+This folder holds a second, separate port of Sub Rebellion (USA, `SLUS-20548`). It is built with
+[ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, a different
+toolkit from the PS2Recomp work in the rest of this repo. With the changes here the game plays
+from start to finish on Windows. On a Ryzen 7 9800X3D with a Radeon RX 9070 XT, it holds a
+steady 60 fps at 8x internal resolution, 3440x1440 (21:9), on the PCSX2 renderer with Direct3D 12.
+
+**No game data is in this folder.** That means no disc, no saves, no code generated from the game's
+executable and no textures. You need your own disc. The HD texture pack is made from your own disc
+with the tools in `texture-pack/`.
+
+## What's here
+
+| Path | What it is |
+|---|---|
+| `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `9cd5c98` |
+| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (all the options below), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds) and `Install HD textures.cmd` (unpacks a pack made as below) |
+| `texture-pack/` | Tools that name and enlarge every texture on the disc |
+| `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
+
+## Setting it up
+
+1. Get ps2-native-recomp at commit `9cd5c98`, then set up Sub Rebellion with your disc as its
+   README describes.
+2. In the toolkit's folder, run `git apply toolkit-changes.patch`.
+3. Copy the four files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
+   In `switches.txt`, point `PS2_TEX_PACK` at your texture folder, or set it to 0.
+4. Build. On Windows, put `windows/Rebuild Sub Rebellion.cmd` next to `Start.cmd` and run it.
+   Anywhere else, run `bash scripts/port.sh Sub-Rebellion <your disc image> --native-only --no-explore`.
+5. Play with `Start.cmd`.
+
+## Changes from the stock toolkit
+
+**Fix**
+- Flickering seabed and polygons. The VU instruction `ERCPR` rounded differently from `DIV`, which
+  made geometry z-fight. This was a bug in the toolkit, reported upstream (`upstream-report/`).
+
+**Picture**
+- 21:9 (`PS2_WIDE_ASPECT=43:18`). F1, Widescreen switches back to 4:3.
+- HUD, text and menus keep their 4:3 shape in the wide picture (`PS2_UI_FIT`, `ui.txt`).
+- Sharper text, redrawn from the game's own letters (`PS2_SHARP_TEXT`).
+- Four times the draw distance, with the original fog put back. A safety puts back the game's own
+  values for 10 s if its draw list gets too long.
+- Other display-only limits raised: building and stage-object ranges. Physics, enemies, spawning and
+  gameplay are untouched.
+- 16x anisotropic filtering, and optional sharpening (`PS2_GS_FIXES=anisotropy=16,sharpen=N`).
+- A wider view and a camera further behind the sub (`PS2_CAMERA_FOV`, `PS2_CAMERA_BACK`), off by default.
+
+**Lighting** (PCSX2 renderer: Direct3D 11, Direct3D 12, Vulkan)
+
+Each switch is a strength in percent, and 0 turns it off. The effects fade with the game's fog and
+leave the HUD alone.
+
+| Switch | Effect |
+|---|---|
+| `PS2_AO` | Ambient occlusion: soft shading in creases and where things meet |
+| `PS2_SHADOWS` | Shadows from the game's sun. Buildings, rocks, the sub and enemies shade what lies behind them |
+| `PS2_GODRAYS` | Light shafts through the water, blocked by buildings and rocks, broken into columns by the waves |
+| `PS2_REFLECTIONS` | The water's surface, seen from below, mirrors the seabed, buildings and the sub past the critical angle |
+| `PS2_GLINTS` | The sun's highlights on hulls and nearby buildings, none in shadow |
+| `PS2_WATER_COLOUR` | Things deeper than you get darker, shallower ones brighter, distant ones toward the water's hue |
+| `PS2_BLOOM` | A soft glow around bright parts |
+| `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
+| `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
+
+At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
+An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
+`REPORT.md` describes how it works.
+
+**HD textures**
+- All of the game's textures enlarged 4x and saved as BC7 DDS files with mipmaps. Light, glow and
+  caustic patterns, and letter sheets, are left as the game has them.
+
+## Making the HD texture pack
+
+The tools read every texture straight from the disc's `CDDATA.DIG`, and give each one the name
+PCSX2's renderer looks it up by. So the pack covers the whole game without playing it. Copy
+`CDDATA.DIG` off your disc first. Any ISO tool works on a .iso, such as 7-Zip; for a raw .bin image
+use `tools/iso9660.py` from this repo. Then run:
+
+```
+pip install numpy pillow onnx onnxruntime opencv-python-headless etcpak xxhash
+cd texture-pack
+python texnames.py <path to>/CDDATA.DIG fromdisc
+# Real-ESRGAN general x4v3 and its weak-denoise twin (BSD-3-Clause, xinntao), from the Real-ESRGAN v0.2.5.0 release:
+#   realesr-general-x4v3.pth, realesr-general-wdn-x4v3.pth
+python pth2npz.py realesr-general-x4v3.pth w.npz
+python pth2npz.py realesr-general-wdn-x4v3.pth wdn.npz
+python mk.py                      # x4v3.onnx
+python mk2.py 0.25 mix0.25.onnx   # a quarter of x4v3, three quarters of the weak-denoise model
+python makepack.py fromdisc hd-textures --model mix0.25.onnx --lock 1.5 --detail 0.85
+```
+
+The last line uses the pack's settings: colour and brightness are kept as the original below 1.5
+pixels, and 85% of the enlarger's added detail is kept. On a CPU it takes about half an hour.
+
+## Testing
+
+- Missions 3, 9 and 13–21 were checked in automated runs. They span the cave, deep sea, ruins, holy
+  ground, the Bermuda surface battle and the land and sea passage.
+- The first, a middle and the last mission were played on Windows with everything on.
+- The Direct3D 11 and 12 code compiles against the Windows headers. Direct3D 12 has been played on;
+  Direct3D 11 hasn't been run.
+
+## Licences
+
+The patch changes ps2-native-recomp, which is GPL-3.0; its parts from ps2-web-recomp are MIT.
+`texture-pack/tables.json` holds the GS memory layout tables from PCSX2 (GPL-3.0). Real-ESRGAN's
+weights are BSD-3-Clause and are not included here.

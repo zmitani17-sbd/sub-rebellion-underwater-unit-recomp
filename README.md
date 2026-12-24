@@ -4,6 +4,12 @@ Sub Rebellion (USA, `SLUS-20548`, Irem/Racjin, 2002) recompiled from its PS2 exe
 C++ with [PS2Recomp](https://github.com/ran-j/PS2Recomp) and run natively on PC. Started
 2026-11-01 as a feasibility check.
 
+> **Playable version:** the game now plays from start to finish, at a steady 60 fps in 21:9 with
+> HD textures and new lighting, on a different toolkit,
+> [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp). That port, its patch, settings
+> and texture tools are in [`ps2-native-recomp/`](ps2-native-recomp/README.md). The rest of this page
+> covers the earlier PS2Recomp port.
+
 **No game data is in this repo.** `game/` (the unpacked disc) and `output/` (C++ generated from
 the game's executable) are gitignored and recreated from your own disc.
 

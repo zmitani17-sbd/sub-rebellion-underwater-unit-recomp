@@ -12,3 +12,19 @@ light 230690
 # number after the colour, in the game's units (a torpedo's blast lights about 450 around it at its biggest).
 lamp 11c390 30 40 50 300
 lamp 11e640 430 440 0 450 1.0 0.62 0.32
+# The mission being played (m_uMissionNo, a byte: 0 = mission 1), for the sea of each place below.
+mission 267a7a
+# The sea each mission is set in. The world map is the Atlantic of a flooded Earth; a mission is listed here only where its title card or
+# map label says where or what it is, and every other mission gets the open Atlantic (the * line). Per line: the missions, how much more
+# red, green and blue the water takes out of light than clear water takes blue (per 1000 game units: blue 0 = clear ocean, blue above
+# green = greener coastal water), then factors for PS2_ABSORPTION, PS2_MURK, PS2_MURK_DISTANCE and PS2_CAUSTICS_WORLD.
+# Open Atlantic: clear blue
+water * 1.2 0.30 0.0 1.0 1.0 1.0 1.0
+# Mission 9, "Bermuda": the Sargasso Sea, among the clearest, deepest blue water there is
+water 9 1.3 0.25 0.0 1.0 0.5 1.8 1.2
+# Mission 1, the sunken skyscrapers of a coastal city: greener, murkier coastal water
+water 1 0.9 0.14 0.50 1.15 1.6 0.55 0.6
+# Mission 3, "A Narrow Passage between Land and Sea": a strait along the coast, greener water
+water 3 1.0 0.16 0.35 1.1 1.4 0.7 0.9
+# Mission 20, "The Sealed Corridor" (a cave on the map): enclosed, no sunlight net, a little murkier
+water 20 1.2 0.30 0.0 1.0 1.3 0.8 0.0

@@ -1,5 +1,5 @@
 @echo off
-rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, bloom and light from explosions. Saves are kept.
+rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, caustics, absorption, murk, shimmer, bloom and light from explosions, shadow maps and the water of each place. Saves are kept.
 setlocal
 cd /d "%~dp0"
 if not exist "tools\portable\env.ps1" (
@@ -28,6 +28,8 @@ if not exist "scripts\scene_hook.py" set "MISSING=1"
 if not exist "games\Sub-Rebellion\scene.txt" set "MISSING=1"
 findstr /c:"kScene" "runtime\src\gs\queue.hpp" >nul || set "MISSING=1"
 findstr /c:"lamp_drawn" "runtime\src\system.cpp" >nul || set "MISSING=1"
+findstr /c:"ps_water" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
+findstr /c:"ps_shadowmap" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
 if defined MISSING (
   echo The changes are not in this folder any more, probably because the app updated itself. Tell Claude.
   pause

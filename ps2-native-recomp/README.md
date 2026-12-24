@@ -14,16 +14,17 @@ with the tools in `texture-pack/`.
 
 | Path | What it is |
 |---|---|
-| `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `9cd5c98` |
+| `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
 | `games/Sub-Rebellion/` | The game's settings: `switches.txt` (all the options below), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
-| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds) and `Install HD textures.cmd` (unpacks a pack made as below) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
 
 ## Setting it up
 
-1. Get ps2-native-recomp at commit `9cd5c98`, then set up Sub Rebellion with your disc as its
-   README describes.
+1. Get ps2-native-recomp at commit `68626bb`, then set up Sub Rebellion with your disc as its
+   README describes. Replace its `Start.cmd` with the one in `windows/`, or the app may update
+   itself and put back the toolkit's own files.
 2. In the toolkit's folder, run `git apply toolkit-changes.patch`.
 3. Copy the four files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
    In `switches.txt`, point `PS2_TEX_PACK` at your texture folder, or set it to 0.
@@ -46,7 +47,10 @@ with the tools in `texture-pack/`.
 - Other display-only limits raised: building and stage-object ranges. Physics, enemies, spawning and
   gameplay are untouched.
 - 16x anisotropic filtering, and optional sharpening (`PS2_GS_FIXES=anisotropy=16,sharpen=N`).
-- A wider view and a camera further behind the sub (`PS2_CAMERA_FOV`, `PS2_CAMERA_BACK`), off by default.
+- A wider view (`PS2_CAMERA_FOV`, off by default) and a chase camera further behind the sub
+  (`PS2_CAMERA_BACK=1.4`, so the whole sub stays in the wide picture).
+- The texture pack read into memory at the start (`PS2_GS_FIXES=precacheTextures=1`), so no texture
+  waits on the disk when it first appears.
 
 **Lighting** (PCSX2 renderer: Direct3D 11, Direct3D 12, Vulkan)
 
@@ -64,6 +68,17 @@ leave the HUD alone.
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, put back in the world through the game's own matrices, and it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
+| `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
+| `PS2_ABSORPTION` | Water takes red out of light first, then green, the farther the light travels |
+| `PS2_MURK` | Distant things fade into the water's own colour sooner (`PS2_MURK_DISTANCE`) |
+| `PS2_SHIMMER` | The water bends the light a little, more for distant things |
+| `PS2_LENS` | Panini's projection for the wide picture: the sides are no longer stretched. The game's lock-on marks are still placed for the flat picture |
+
+`scene.txt` also gives each mission its own sea, where the game says where the mission is: Bermuda
+is clear, deep blue; the coast is greener and murkier; caves get no sunlight net. Every other mission
+is open Atlantic.
 
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
@@ -98,11 +113,11 @@ pixels, and 85% of the enlarger's added detail is kept. On a CPU it takes about 
 
 ## Testing
 
-- Missions 3, 9 and 13–21 were checked in automated runs. They span the cave, deep sea, ruins, holy
-  ground, the Bermuda surface battle and the land and sea passage.
+- Six missions were checked in automated runs: 3 ("A Narrow Passage between Land and Sea"), 9
+  ("Bermuda"), 14 ("The Moon"), 19 ("Hot Pursuit"), 20 ("The Sealed Corridor") and 21.
 - The first, a middle and the last mission were played on Windows with everything on.
 - The Direct3D 11 and 12 code compiles against the Windows headers. Direct3D 12 has been played on;
-  Direct3D 11 hasn't been run.
+  Direct3D 11 hasn't been run. The shadow map and the water switches have only run on Vulkan so far.
 
 ## Licences
 

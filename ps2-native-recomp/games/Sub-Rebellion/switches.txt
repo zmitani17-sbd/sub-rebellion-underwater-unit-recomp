@@ -4,10 +4,11 @@ PS2_WIDE_ASPECT=43:18
 PS2_SHARP_TEXT=1
 # In the wide picture the HUD, text and menus keep their 4:3 shape (ui.txt). 0 = stretched as before.
 PS2_UI_FIT=1
-# HD textures (made with texture-pack/, not included here; set the folder to yours): the game's own textures enlarged 4x, true to the originals; light and caustic patterns stay as they are. 0 = the original textures.
+# HD textures: the game's own textures enlarged 4x, true to the originals; light and caustic patterns stay as they are. 0 = the original textures.
 PS2_TEX_PACK=C:\path\to\ps2-native-recomp\games\Sub-Rebellion\hd-textures
-# PCSX2 renderer: 16x anisotropic filtering (distant seabed shimmers less). Add ,sharpen=50 (1 to 100) to sharpen the final picture.
-PS2_GS_FIXES=anisotropy=16
+# PCSX2 renderer: 16x anisotropic filtering (distant seabed shimmers less); precacheTextures=1 reads the whole texture pack into memory
+# at the start (about 0.8 GB), so no texture waits on the disk when it first appears. Add ,sharpen=50 (1 to 100) to sharpen the picture.
+PS2_GS_FIXES=anisotropy=16,precacheTextures=1
 # Lighting for the 3D picture (PCSX2 renderer), each a strength in percent, 0 = off. They fade out with the game's fog and leave the HUD alone.
 # Ambient occlusion: soft shading in creases and where things meet. PS2_AO_RADIUS is its reach in pixels of the PS2's picture.
 PS2_AO=70
@@ -31,9 +32,32 @@ PS2_BLOOM_THRESHOLD=75
 PS2_LAMPS=80
 # Light ripples on the seabed fade inside shadows (the light that makes them cannot reach there); percent of how fully.
 PS2_CAUSTICS=80
+# Water (under the surface only). Each mission's sea is matched in scene.txt where the game says where it is (Bermuda clear and deep
+# blue, the coast greener and murkier, caves without the sun's net); the rest are open Atlantic.
+# World caustics: the moving net of light the waves focus, fixed to the seabed and whatever faces the sun, sharper near the surface.
+PS2_CAUSTICS_WORLD=35
+# Light-shaft columns per area, in percent (100 = the waves' own size; higher = more, thinner shafts that sway).
+PS2_GODRAY_DENSITY=160
+# Absorption: water takes red out of light first, then green, the farther light travels (to your eye and down from the surface).
+PS2_ABSORPTION=40
+# Murk: distant things fade into the water's own colour sooner. PS2_MURK_DISTANCE: how far until about two thirds faded (game units).
+PS2_MURK=25
+PS2_MURK_DISTANCE=2500
+# Shimmer: the water's moving layers bend the light slightly, more for distant things.
+PS2_SHIMMER=40
+# Lens for the wide picture (Panini projection, any camera): the sides are not stretched and the middle comes a little closer; some of the
+# top and bottom is lost and the lock-on marks no longer sit exactly on far-off targets. 0 = off; try 30 to 50.
+PS2_LENS=0
+# Shadows from a map of the sun's view, built from the 3D shapes the game draws and remembered where they were seen, so a building you
+# have turned away from still shades the ground (with PS2_SHADOWS above). PS2_SHADOW_MAP_SIZE: its texels (1024; 2048 is sharper, more
+# work for the CPU); PS2_SHADOW_MAP_RANGE: how far around the camera it reaches, in the game's units. 0 = the screen-space shadows only.
+PS2_SHADOW_MAP=100
+PS2_SHADOW_MAP_SIZE=1024
+PS2_SHADOW_MAP_RANGE=1600
 # The lighting is worked out at half size when the picture is 3x the PS2's or more (a quarter of the work, no visible loss at 8x).
 # PS2_LIGHT_HALF=0 always full size, 1 always half.
 # Camera (1 = as the game has it). FOV 1.1 = a 10% wider view; lock-on then also reaches 10% further to the sides.
-# BACK 1.25 = the chase camera 25% further behind and above the sub. Both change only what you see.
+# BACK 1.4 = the chase camera 40% further behind and above the sub, so the whole sub stays in the wide picture (1 = the game's own;
+# 1.3 to 1.6 all work). Both change only what you see.
 PS2_CAMERA_FOV=1
-PS2_CAMERA_BACK=1
+PS2_CAMERA_BACK=1.4

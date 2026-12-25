@@ -87,6 +87,9 @@ leave the HUD alone.
 | `PS2_HEADLIGHTS` | A cone of light from the sub's nose, placed from the player's own matrix (`scene.txt`'s `player` line), so it follows the sub even with the free-look camera (off by default) |
 | `PS2_DISTANCE_BLUR` | Far things a little blurred by the water (`PS2_DISTANCE_BLUR_START`; off by default) |
 | `PS2_TORPEDO_GLOW` | A small light that travels with each shot and torpedo once it has left the sub (off by default) |
+| `PS2_GODRAY_MAP` | Light shafts from the shadow map: each view ray is walked through the water at a quarter of the picture's size, and the map says where the sun gets through, so what is off the screen or behind the camera casts its shaft of shadow too; blurred, tinted and added (off by default) |
+| `PS2_LIGHT_TEMPORAL` | The lighting blended with the last frames', moved with the camera to where each point was then and held within what the current frame has around each pixel; the effects' noise then changes each frame and averages out (off by default) |
+| `PS2_SHADOW_NEAR` | A second, finer shadow map close to the camera (`PS2_SHADOW_NEAR_RANGE`), drawn over the far one inside its window and fading into it at its edge (off by default) |
 
 `scene.txt` also gives each mission its own sea, from its title card or its label on the world map:
 Bermuda is clear, deep blue; the coast and the north are greener and murkier; the deep-sea missions
@@ -145,7 +148,8 @@ python makepack.py fromdisc hd-textures soft-names.txt --model mix0.25.onnx --lo
 - The guard band was checked by comparing pictures with shadows off: with the band, under 0.5% of
   pixels differ, and the shadow map's heights show no stray triangles.
 - The newest switches (window overhead, headlights, distance blur, torpedo glow, film aspect, the
-  guard band, the 4096 map and soft shadows) have only run in automated tests here so far.
+  guard band, the 4096 map, soft shadows, map shafts, temporal smoothing and the near map) have only
+  run in automated tests here so far.
 
 ## Licences
 

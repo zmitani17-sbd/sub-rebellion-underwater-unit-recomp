@@ -76,6 +76,16 @@ PS2_HEADLIGHTS=0
 PS2_DISTANCE_BLUR=0
 # A small cool light that travels with each shot and torpedo once it has left the sub. Try 100 (up to 300 for a stronger glow).
 PS2_TORPEDO_GLOW=0
+# Light shafts from the shadow map: each view ray is followed through the water and the map says where the sun gets through, so
+# buildings off the screen or behind you cast their shafts of shadow too (in place of the shafts worked out on the screen). Try 100.
+PS2_GODRAY_MAP=0
+# The lighting smoothed over the last few frames, lined up with the camera's movement: no shimmer as the camera moves, and the grain in
+# soft shadows and shading averages out. Try 100.
+PS2_LIGHT_TEMPORAL=0
+# A second, finer shadow map close to the camera (sharper shadows on and around the sub). Its texels each way; try 2048, with
+# PS2_SHADOW_MAP_SIZE=2048 above (together less work than one 4096 map). PS2_SHADOW_NEAR_RANGE: how far it reaches (400).
+PS2_SHADOW_NEAR=0
+PS2_SHADOW_NEAR_RANGE=400
 # Films (the intro and other movies) are shown in their own 4:3 shape with black bars, rather than stretched across the wide picture.
 # 0 = stretched as before.
 PS2_FILM_ASPECT=1

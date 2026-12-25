@@ -74,7 +74,7 @@ leave the HUD alone.
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
@@ -90,6 +90,8 @@ leave the HUD alone.
 | `PS2_GODRAY_MAP` | Light shafts from the shadow map: each view ray is walked through the water at a quarter of the picture's size, and the map says where the sun gets through, so what is off the screen or behind the camera casts its shaft of shadow too; blurred, tinted and added (off by default) |
 | `PS2_LIGHT_TEMPORAL` | The lighting blended with the last frames', moved with the camera to where each point was then and held within what the current frame has around each pixel; the effects' noise then changes each frame and averages out (off by default) |
 | `PS2_SHADOW_NEAR` | A second, finer shadow map close to the camera (`PS2_SHADOW_NEAR_RANGE`), drawn over the far one inside its window and fading into it at its edge (off by default) |
+| `PS2_SHADOW_PLAYER` | The player's sub in a small fine map of its own (half a unit a texel), drawn from this frame's triangles just before the lighting, so its shadow on itself and on the seabed keeps up with it instead of trailing a frame behind (on by default). Its draws are told by lying wholly within 60 units of the player's matrix |
+| `PS2_WATER_STEADY` | The water's own colour, for absorption and murk, kept in a pixel from frame to frame and moved slowly toward the open water the picture shows; a frame that shows none (looking down at the seabed) keeps it (on by default) |
 
 `scene.txt` also gives each mission its own sea, from its title card or its label on the world map:
 Bermuda is clear, deep blue; the coast and the north are greener and murkier; the deep-sea missions
@@ -100,6 +102,25 @@ The lighting runs on every frame of play, however few things the game draws (loo
 at the seabed or up at the surface). With the shadow map on, the screen-space shadows are left out:
 they can only see what is on the screen, so they came and went as the camera turned. The map is drawn
 on several CPU threads.
+
+What keeps the shadows steady:
+- Each read of the map is compared with the height the point's own surface has there (its plane, from
+  a slope found on the side that lies flattest with the point), and the point is moved a little off its
+  surface along its normal. A wide soft-edge read over a slope or a curved hull no longer finds the
+  surface itself above the point, which had shaded it in stripes.
+- A side turned from the sun gives way to the game's own light only where what shades it is its own
+  thing; in the shadow of something standing well above it (a building over the seabed), it stays shaded,
+  so the far sides of bumps no longer show through a shadow in stripes.
+- The map keeps a cell's height when the camera could not see it (its top off the picture, where the game
+  draws nothing), so the shadows of buildings above or beside the view stay as you look down; a cell the
+  camera could see takes what was drawn there, or loses its height when nothing was. A change under one
+  unit is no change, so the map holds still and only changed tiles go up to the GPU (`PS2_SHADOW_STEADY`
+  sets the unit for tests).
+- Long slivers (over 100 units long and a two-hundredth of that wide) are left out of the map: one of
+  them cast a long line of shadow for a frame.
+- The shadows are worked out only for the pixels the effects read (a quarter of them at 3x and above),
+  then spread into the picture's copy. The log says now and then how long the map takes to draw, how long
+  a frame waited for it and how much went to the GPU.
 
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.

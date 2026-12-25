@@ -51,6 +51,12 @@ with the tools in `texture-pack/`.
   (`PS2_CAMERA_BACK=1.4`, so the whole sub stays in the wide picture).
 - The texture pack read into memory at the start (`PS2_GS_FIXES=precacheTextures=1`), so no texture
   waits on the disk when it first appears.
+- Films (the intro and other movies) keep their 4:3 shape, with black bars, in the wide picture
+  (`PS2_FILM_ASPECT`, on). A film is told by the video decoder being at work.
+- The game draws past the edges of the screen (`PS2_VU1_GUARD_BAND=4`, up to 6 screen widths). Nothing
+  of it is shown, but it reaches the shadow map. Only the VU1 tests that drop a triangle get the wider
+  band, found by the flag check that follows each `CLIP`; the game's clipper keeps the true edges. The
+  game's view test for whole models (`CXG_BboxCheck`, `scene.txt`'s `cull` line) is widened to match.
 
 **Lighting** (PCSX2 renderer: Direct3D 11, Direct3D 12, Vulkan)
 
@@ -76,10 +82,21 @@ leave the HUD alone.
 | `PS2_MURK` | Distant things fade into the water's own colour sooner (`PS2_MURK_DISTANCE`) |
 | `PS2_SHIMMER` | The water bends the light a little, more for distant things |
 | `PS2_LENS` | Panini's projection for the wide picture: the sides are no longer stretched. The game's lock-on marks are still placed for the flat picture |
+| `PS2_SHADOW_SOFTNESS` | Shadow edges that harden where a shadow meets what casts it and soften away from it (contact hardening, like AMD's CHS): a search of the map for what stands above a point sets how wide an area is then filtered |
+| `PS2_SURFACE_WINDOW` | Looking up, the sky shows only within Snell's window straight above, its edge soft and bent by the waves (off by default) |
+| `PS2_HEADLIGHTS` | A cone of light from the sub's nose, placed from the player's own matrix (`scene.txt`'s `player` line), so it follows the sub even with the free-look camera (off by default) |
+| `PS2_DISTANCE_BLUR` | Far things a little blurred by the water (`PS2_DISTANCE_BLUR_START`; off by default) |
+| `PS2_TORPEDO_GLOW` | A small light that travels with each shot and torpedo once it has left the sub (off by default) |
 
-`scene.txt` also gives each mission its own sea, where the game says where the mission is: Bermuda
-is clear, deep blue; the coast is greener and murkier; caves get no sunlight net. Every other mission
+`scene.txt` also gives each mission its own sea, from its title card or its label on the world map:
+Bermuda is clear, deep blue; the coast and the north are greener and murkier; the deep-sea missions
+(6, 18, 19) are clear with a fainter net; the caves (12, 20) get no sunlight net. Every other mission
 is open Atlantic.
+
+The lighting runs on every frame of play, however few things the game draws (looking straight down
+at the seabed or up at the surface). With the shadow map on, the screen-space shadows are left out:
+they can only see what is on the screen, so they came and went as the camera turned. The map is drawn
+on several CPU threads.
 
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
@@ -87,7 +104,8 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
 
 **HD textures**
 - All of the game's textures enlarged 4x and saved as BC7 DDS files with mipmaps. Light, glow and
-  caustic patterns, and letter sheets, are left as the game has them.
+  caustic patterns, and letter sheets, are left as the game has them. The water surface, caustic and
+  glow pictures in `texture-pack/soft-names.txt` are enlarged gently, without the enlarger's detail.
 
 ## Making the HD texture pack
 
@@ -110,7 +128,12 @@ python makepack.py fromdisc hd-textures --model mix0.25.onnx --lock 1.5 --detail
 ```
 
 The last line uses the pack's settings: colour and brightness are kept as the original below 1.5
-pixels, and 85% of the enlarger's added detail is kept. On a CPU it takes about half an hour.
+pixels, and 85% of the enlarger's added detail is kept. On a CPU it takes about half an hour. Then
+the water and glow pictures again, gently (into the same folder, replacing those files):
+
+```
+python makepack.py fromdisc hd-textures soft-names.txt --model mix0.25.onnx --lock 1.5 --detail 0.2
+```
 
 ## Testing
 
@@ -118,7 +141,11 @@ pixels, and 85% of the enlarger's added detail is kept. On a CPU it takes about 
   ("Bermuda"), 14 ("The Moon"), 19 ("Hot Pursuit"), 20 ("The Sealed Corridor") and 21.
 - The first, a middle and the last mission were played on Windows with everything on.
 - The Direct3D 11 and 12 code compiles against the Windows headers. Direct3D 12 has been played on;
-  Direct3D 11 hasn't been run. The shadow map and the water switches have only run on Vulkan so far.
+  Direct3D 11 hasn't been run.
+- The guard band was checked by comparing pictures with shadows off: with the band, under 0.5% of
+  pixels differ, and the shadow map's heights show no stray triangles.
+- The newest switches (window overhead, headlights, distance blur, torpedo glow, film aspect, the
+  guard band, the 4096 map and soft shadows) have only run in automated tests here so far.
 
 ## Licences
 

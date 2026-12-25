@@ -52,11 +52,33 @@ PS2_REFLECTION_FILL=80
 # top and bottom is lost and the lock-on marks no longer sit exactly on far-off targets. 0 = off; try 30 to 50.
 PS2_LENS=0
 # Shadows from a map of the sun's view, built from the 3D shapes the game draws and remembered where they were seen, so a building you
-# have turned away from still shades the ground (with PS2_SHADOWS above). PS2_SHADOW_MAP_SIZE: its texels (1024; 2048 is sharper, more
-# work for the CPU); PS2_SHADOW_MAP_RANGE: how far around the camera it reaches, in the game's units. 0 = the screen-space shadows only.
+# have turned away from still shades the ground (with PS2_SHADOWS above). PS2_SHADOW_MAP_SIZE: its texels (4096, the most; 2048 if the
+# frame rate drops, it is half as sharp and a quarter of the work for the CPU); PS2_SHADOW_MAP_RANGE: how far around the camera it reaches, in the game's units. 0 = the screen-space shadows
+# only (these come and go as the camera turns, so with the map they are left out).
 PS2_SHADOW_MAP=100
-PS2_SHADOW_MAP_SIZE=1024
+PS2_SHADOW_MAP_SIZE=4096
 PS2_SHADOW_MAP_RANGE=1600
+# How far past the edges of the screen the game draws, in screen widths and heights (1 = as the game has it, up to 6). What lies off the
+# screen is never shown, but it reaches the shadow map, so buildings beside and above you cast their shadows straight away instead of only
+# after you have looked at them. 4 reaches about 77 degrees to each side of straight ahead.
+PS2_VU1_GUARD_BAND=4
+# Soft shadow edges that harden where a shadow meets what casts it (like AMD's contact hardening shadows): the higher up the caster,
+# the softer the edge. 100 = as the sun's disc and the waves spread the light; 0 = sharp; up to 400.
+PS2_SHADOW_SOFTNESS=100
+# New, not tried yet: each is off (0) until you turn it on; the number after "try" is a good start.
+# The bright window overhead: looking up from under the water, the sky shows only within a circle straight above you (Snell's window),
+# its edge soft and bent by the waves. Try 100.
+PS2_SURFACE_WINDOW=0
+# The sub's headlights: a cone of light ahead of the sub's nose (from where the sub really is, even with the free-look camera), lighting
+# what it reaches and glowing faintly in the water. Try 80.
+PS2_HEADLIGHTS=0
+# Far things a little blurred by the water, starting at PS2_DISTANCE_BLUR_START (game units). Try 60.
+PS2_DISTANCE_BLUR=0
+# A small cool light that travels with each shot and torpedo once it has left the sub. Try 100 (up to 300 for a stronger glow).
+PS2_TORPEDO_GLOW=0
+# Films (the intro and other movies) are shown in their own 4:3 shape with black bars, rather than stretched across the wide picture.
+# 0 = stretched as before.
+PS2_FILM_ASPECT=1
 # The lighting is worked out at half size when the picture is 3x the PS2's or more (a quarter of the work, no visible loss at 8x).
 # PS2_LIGHT_HALF=0 always full size, 1 always half.
 # Camera (1 = as the game has it). FOV 1.1 = a 10% wider view; lock-on then also reaches 10% further to the sides.
@@ -64,3 +86,5 @@ PS2_SHADOW_MAP_RANGE=1600
 # 1.3 to 1.6 all work). Both change only what you see.
 PS2_CAMERA_FOV=1
 PS2_CAMERA_BACK=1.4
+# The lighting shaders are read from this folder rather than from the built game, so a fix to them works without a rebuild.
+PS2_GS_SHADER_DIR=C:\path\to\ps2-native-recomp\pcsx2-gs\bin\resources

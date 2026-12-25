@@ -32,6 +32,9 @@ findstr /c:"ps_water" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >n
 findstr /c:"ps_shadowmap" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
 findstr /c:"ps_envreflect" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
 findstr /c:"s_offscreen_triangle" "pcsx2-gs\pcsx2\GS\GSState.h" >nul || set "MISSING=1"
+findstr /c:"map_blocked" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
+findstr /c:"shadow_softness" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
+findstr /c:"clip_culls" "runtime\include\ps2\vu_ops.hpp" >nul || set "MISSING=1"
 if defined MISSING (
   echo The changes are not in this folder any more, probably because the app updated itself. Tell Claude.
   pause

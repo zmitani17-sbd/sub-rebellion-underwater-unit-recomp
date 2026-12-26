@@ -15,7 +15,7 @@ with the tools in `texture-pack/`.
 | Path | What it is |
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
-| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (all the options below), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
+| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
 | `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
@@ -26,7 +26,7 @@ with the tools in `texture-pack/`.
    README describes. Replace its `Start.cmd` with the one in `windows/`, or the app may update
    itself and put back the toolkit's own files.
 2. In the toolkit's folder, run `git apply toolkit-changes.patch`.
-3. Copy the four files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
+3. Copy the files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
    In `switches.txt`, point `PS2_TEX_PACK` at your texture folder, or set it to 0.
 4. Build. On Windows, put `windows/Rebuild Sub Rebellion.cmd` next to `Start.cmd` and run it.
    Anywhere else, run `bash scripts/port.sh Sub-Rebellion <your disc image> --native-only --no-explore`.
@@ -37,6 +37,15 @@ with the tools in `texture-pack/`.
 **Fix**
 - Flickering seabed and polygons. The VU instruction `ERCPR` rounded differently from `DIV`, which
   made geometry z-fight. This was a bug in the toolkit, reported upstream (`upstream-report/`).
+- Black loading screen. The game draws its loading picture (noise, the sonar sweep, the mission's
+  name, NOW LOADING) at the very front and its fade box a hair behind it; the GPU keeps depth as a
+  float that cannot tell the two apart, so the box covered everything. A shape of one depth no
+  longer passes over pixels the depth buffer is known to hold a hair nearer (`PS2_Z_EXACT`, on).
+- The lighting's water tint dimmed for a frame whenever a shot or blast was drawn: it took the fog
+  colour from the last draw, and those effects are drawn with black fog. It now takes the colour
+  most of the scene uses.
+- The sub's lamp glow (`PS2_SUB_LIGHTS`) only counts lights in the 3D scene near the camera, not
+  the yellow of a menu's highlight.
 
 **Picture**
 - 21:9 (`PS2_WIDE_ASPECT=43:18`). F1, Widescreen switches back to 4:3.
@@ -74,7 +83,7 @@ leave the HUD alone.
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
@@ -90,6 +99,8 @@ leave the HUD alone.
 | `PS2_GODRAY_MAP` | Light shafts from the shadow map: each view ray is walked through the water at a quarter of the picture's size, and the map says where the sun gets through, so what is off the screen or behind the camera casts its shaft of shadow too; blurred, tinted and added (off by default) |
 | `PS2_LIGHT_TEMPORAL` | The lighting blended with the last frames', moved with the camera to where each point was then and held within what the current frame has around each pixel; the effects' noise then changes each frame and averages out (off by default) |
 | `PS2_SHADOW_NEAR` | A second, finer shadow map close to the camera (`PS2_SHADOW_NEAR_RANGE`), drawn over the far one inside its window and fading into it at its edge (off by default) |
+| `PS2_SHADOW_PLAYER` | The player's sub in a small fine map of its own (half a unit a texel), drawn from this frame's triangles just before the lighting, so its shadow on itself and on the seabed keeps up with it instead of trailing a frame behind (on by default). Its draws are told by lying wholly within 60 units of the player's matrix |
+| `PS2_WATER_STEADY` | The water's own colour, for absorption and murk, kept in a pixel from frame to frame and moved slowly toward the open water the picture shows; a frame that shows none (looking down at the seabed) keeps it (on by default) |
 
 `scene.txt` also gives each mission its own sea, from its title card or its label on the world map:
 Bermuda is clear, deep blue; the coast and the north are greener and murkier; the deep-sea missions
@@ -100,6 +111,25 @@ The lighting runs on every frame of play, however few things the game draws (loo
 at the seabed or up at the surface). With the shadow map on, the screen-space shadows are left out:
 they can only see what is on the screen, so they came and went as the camera turned. The map is drawn
 on several CPU threads.
+
+What keeps the shadows steady:
+- Each read of the map is compared with the height the point's own surface has there (its plane, from
+  a slope found on the side that lies flattest with the point), and the point is moved a little off its
+  surface along its normal. A wide soft-edge read over a slope or a curved hull no longer finds the
+  surface itself above the point, which had shaded it in stripes.
+- A side turned from the sun gives way to the game's own light only where what shades it is its own
+  thing; in the shadow of something standing well above it (a building over the seabed), it stays shaded,
+  so the far sides of bumps no longer show through a shadow in stripes.
+- The map keeps a cell's height when the camera could not see it (its top off the picture, where the game
+  draws nothing), so the shadows of buildings above or beside the view stay as you look down; a cell the
+  camera could see takes what was drawn there, or loses its height when nothing was. A change under one
+  unit is no change, so the map holds still and only changed tiles go up to the GPU (`PS2_SHADOW_STEADY`
+  sets the unit for tests).
+- Long slivers (over 100 units long and a two-hundredth of that wide) are left out of the map: one of
+  them cast a long line of shadow for a frame.
+- The shadows are worked out only for the pixels the effects read (a quarter of them at 3x and above),
+  then spread into the picture's copy. The log says now and then how long the map takes to draw, how long
+  a frame waited for it and how much went to the GPU.
 
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.

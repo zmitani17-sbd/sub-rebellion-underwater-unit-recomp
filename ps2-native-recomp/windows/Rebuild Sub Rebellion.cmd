@@ -1,5 +1,5 @@
 @echo off
-rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, caustics, absorption, murk, shimmer, bloom and light from explosions, shadow maps and the water of each place. Saves are kept.
+rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, caustics, absorption, murk, shimmer, bloom and light from explosions, shadow maps (steadier: the sub's own shadow fresh each frame, worked out at the lighting's size) and the water of each place. Saves are kept.
 setlocal
 cd /d "%~dp0"
 if not exist "tools\portable\env.ps1" (
@@ -36,6 +36,11 @@ findstr /c:"map_blocked" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl"
 findstr /c:"shadow_softness" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
 findstr /c:"clip_culls" "runtime\include\ps2\vu_ops.hpp" >nul || set "MISSING=1"
 findstr /c:"ps_temporal" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
+findstr /c:"ps_shadowfill" "pcsx2-gs\bin\resources\shaders\vulkan\scenelight.glsl" >nul || set "MISSING=1"
+findstr /c:"ShadowMapMul" "pcsx2-gs\pcsx2\GS\Renderers\Common\GSDevice.h" >nul || set "MISSING=1"
+findstr /c:"ShadowRasterPlayer" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
+findstr /c:"m_z_top" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSTextureCache.h" >nul || set "MISSING=1"
+findstr /c:"fog_draws" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
 if defined MISSING (
   echo The changes are not in this folder any more, probably because the app updated itself. Tell Claude.
   pause

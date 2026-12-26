@@ -92,10 +92,10 @@ index 735efdf..ac44136 100644
          return false;
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..6052490
+index 0000000..85477c5
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1344 @@
+@@ -0,0 +1,1361 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -186,7 +186,10 @@ index 0000000..6052490
 +
 +float hash(float2 p)
 +{
-+	return frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
++	// without sin(), which loses its precision far from zero (the world coordinates of the shafts' columns) and showed seams there
++	float3 q = frac(((float3)(p.xyx)) * 0.1031);
++	q += dot(q, q.yzx + 33.33);
++	return frac((q.x + q.y) * q.z);
 +}
 +
 +// interleaved gradient noise: a fine, even dither for the walks' starting points
@@ -363,19 +366,21 @@ index 0000000..6052490
 +		float c = 0.0;
 +		[loop] for (int k = 0; k < 4; k++)
 +		{
-+			float dist = 90.0 * exp2(float(k) * 1.1) * (1.0 + 0.3 * noise);
-+			if (dist * v.z > z)
++			// each layer of columns fades out as it nears what the ray hits, rather than stopping there (a seam along its distance)
++			float dist = 90.0 * exp2(float(k) * 1.1);
++			float w = 1.0 - smoothstep(0.6, 1.0, dist * v.z / max(z, 1.0));
++			if (w <= 0.0)
 +				break;
 +			float3 x = v * dist;
 +			float2 q = float2(p5.w + dot(x, p5.xyz), p6.w + dot(x, p6.xyz)) * density;
 +			q += 0.25 * float2(sin(q.y * 0.7 + seconds * 0.6), sin(q.x * 0.6 - seconds * 0.5));
 +			float a = value_noise(q + float2(seconds * 0.05, 0.0));
 +			float b = value_noise(q * 2.3 + float2(0.0, seconds * 0.08));
-+			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35);
-+			c += 1.0;
++			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35) * w;
++			c += w;
 +		}
 +		if (c > 0.0)
-+			columns = lerp(1.0, 2.0 * s / c, streaks);
++			columns = lerp(1.0, 2.0 * s / c, streaks * min(c, 1.0));
 +	}
 +
 +	float scatter = 1.0 - exp(-z / 1500.0);
@@ -859,17 +864,23 @@ index 0000000..6052490
 +		}
 +		float3 to = place.xyz - here;
 +		float dist = length(to);
++		// the water takes some of a blast's colour out on the way: what it lights gets a paler light
++		float3 tint = lerp(colour.rgb, ((float3)(luma(colour.rgb))), 0.35);
 +		if (d > 0.0)
 +		{
 +			float near = clamp(1.0 - dist / place.w, 0.0, 1.0);
 +			float side = max(dot(nrm, to / max(dist, 1.0e-3)), 0.0) * 0.75 + 0.25;
 +			// not the blast's own sprite, which sits at the lamp and is bright already
 +			float own = smoothstep(0.08, 0.25, dist / place.w);
-+			add += c * colour.rgb * (near * near * side * own * 1.2 * colour.w);
++			add += c * tint * (near * near * side * own * 0.7 * colour.w);
 +		}
++		// the glow in the water toward the lamp, its width at most a third of the lamp's distance (a lamp near the camera would
++		// otherwise cover the whole picture)
++		float from_eye = length(place.xyz);
++		float width = min(place.w, from_eye * 0.33);
 +		float along = clamp(dot(place.xyz, v), 0.0, min(z, 1.0e5));
 +		float miss = length(place.xyz - v * along);
-+		add += colour.rgb * (exp(-miss * miss / (place.w * place.w * 0.1)) * 0.1 * colour.w);
++		add += tint * (exp(-miss * miss / max(width * width * 0.1, 1.0)) * 0.06 * colour.w);
 +	}
 +	o_col0 = float4(add, 0.0);
 +	return o_col0;
@@ -922,7 +933,13 @@ index 0000000..6052490
 +		float2 s = uv * float2(p4.w * 1.6, p4.w) / 10.0;
 +		float2 wob = float2(value_noise(s + float2(t * 1.1, 0.0)) + 0.5 * value_noise(s * 2.3 + float2(0.0, t * 1.7)),
 +			value_noise(s + float2(17.0, t * 0.9)) + 0.5 * value_noise(s * 2.1 + float2(t * 1.5, 5.0))) - 0.75;
-+		uv += wob * (p2.z * smoothstep(60.0, 900.0, dist) * 2.0 / p4.w);
++		float2 moved = uv + wob * (p2.z * smoothstep(60.0, 900.0, dist) * 2.0 / p4.w);
++		// not from something nearer than this point: the edge of a near thing (the sub) would be copied, wobbling, onto what lies
++		// behind it, a ghost of its outline
++		float dm = Texture.Load(int3(clamp(((int2)(moved * p5.xy)), ((int2)(0)), size - 1), 0)).r;
++		float zm = dm > 0.0 ? p0.y / max(dm - p0.x, 1.0e-12) : 1.0e6;
++		if (zm > z * 0.85)
++			uv = moved;
 +	}
 +	float3 c = Colour.SampleLevel(Sampler, uv, 0).rgb;
 +	// distant blur: far things a little soft, as through more water; a sample from something nearer does not count, so no edge bleeds
@@ -1120,7 +1137,7 @@ index 0000000..6052490
 +			g = ((float2)(0.0));
 +		float bias = p5.y * (1.0 + pos.z / 4000.0) + (ok < 0.5 ? 2.0 * texel : 0.0);
 +		// the turn of the sample pattern, fixed in the world (fine grain that stays put as the camera moves, not a pattern on the screen)
-+		float turn = dither(floor(t * 8.0)) * 6.2831853;
++		float turn = p7.z > 0.0 ? 0.0 : dither(floor(t * 8.0)) * 6.2831853;
 +		// what stands above the point's surface, and how far above on average: the four texels around it, then a disc as wide as the widest edge
 +		float widest = p6.w;
 +		// nothing to read this far outside the map's window
@@ -1160,7 +1177,7 @@ index 0000000..6052490
 +		// stripes. The player's map (p7.z) always gives way: the sub's own far sides are the game's to darken.
 +		float above = found > 0.0 ? above_sum / found : 0.0;
 +		float own = p7.z > 0.0 ? 1.0 : 1.0 - smoothstep(12.0, 40.0, above) * smoothstep(-0.35, -0.15, facing);
-+		float side = lerp(1.0, smoothstep(0.0, 0.25, facing), own);
++		float side = lerp(1.0, p7.z > 0.0 ? smoothstep(0.08, 0.3, facing) : smoothstep(0.0, 0.25, facing), own);
 +		lit = 1.0 - blocked * (p7.z > 0.0 ? smoothstep(1.0, 8.0, edge) : smoothstep(4.0, 48.0, edge)) * side;
 +		}
 +		// the near map (p7.x set) only inside its window, giving way to the far map (already drawn here) over its outer part, pixel by
@@ -1442,10 +1459,10 @@ index 0000000..6052490
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..d1fe000
+index 0000000..988e963
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1307 @@
+@@ -0,0 +1,1324 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -1558,7 +1575,10 @@ index 0000000..d1fe000
 +
 +float hash(vec2 p)
 +{
-+	return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
++	// without sin(), which loses its precision far from zero (the world coordinates of the shafts' columns) and showed seams there
++	vec3 q = fract(vec3(p.xyx) * 0.1031);
++	q += dot(q, q.yzx + 33.33);
++	return fract((q.x + q.y) * q.z);
 +}
 +
 +// interleaved gradient noise: a fine, even dither for the walks' starting points
@@ -1735,19 +1755,21 @@ index 0000000..d1fe000
 +		float c = 0.0;
 +		for (int k = 0; k < 4; k++)
 +		{
-+			float dist = 90.0 * exp2(float(k) * 1.1) * (1.0 + 0.3 * noise);
-+			if (dist * v.z > z)
++			// each layer of columns fades out as it nears what the ray hits, rather than stopping there (a seam along its distance)
++			float dist = 90.0 * exp2(float(k) * 1.1);
++			float w = 1.0 - smoothstep(0.6, 1.0, dist * v.z / max(z, 1.0));
++			if (w <= 0.0)
 +				break;
 +			vec3 x = v * dist;
 +			vec2 q = vec2(p5.w + dot(x, p5.xyz), p6.w + dot(x, p6.xyz)) * density;
 +			q += 0.25 * vec2(sin(q.y * 0.7 + seconds * 0.6), sin(q.x * 0.6 - seconds * 0.5));
 +			float a = value_noise(q + vec2(seconds * 0.05, 0.0));
 +			float b = value_noise(q * 2.3 + vec2(0.0, seconds * 0.08));
-+			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35);
-+			c += 1.0;
++			s += smoothstep(0.45, 0.95, a * 0.65 + b * 0.35) * w;
++			c += w;
 +		}
 +		if (c > 0.0)
-+			columns = mix(1.0, 2.0 * s / c, streaks);
++			columns = mix(1.0, 2.0 * s / c, streaks * min(c, 1.0));
 +	}
 +
 +	float scatter = 1.0 - exp(-z / 1500.0);
@@ -2208,17 +2230,23 @@ index 0000000..d1fe000
 +		}
 +		vec3 to = place.xyz - here;
 +		float dist = length(to);
++		// the water takes some of a blast's colour out on the way: what it lights gets a paler light
++		vec3 tint = mix(colour.rgb, vec3(luma(colour.rgb)), 0.35);
 +		if (d > 0.0)
 +		{
 +			float near = clamp(1.0 - dist / place.w, 0.0, 1.0);
 +			float side = max(dot(nrm, to / max(dist, 1.0e-3)), 0.0) * 0.75 + 0.25;
 +			// not the blast's own sprite, which sits at the lamp and is bright already
 +			float own = smoothstep(0.08, 0.25, dist / place.w);
-+			add += c * colour.rgb * (near * near * side * own * 1.2 * colour.w);
++			add += c * tint * (near * near * side * own * 0.7 * colour.w);
 +		}
++		// the glow in the water toward the lamp, its width at most a third of the lamp's distance (a lamp near the camera would
++		// otherwise cover the whole picture)
++		float from_eye = length(place.xyz);
++		float width = min(place.w, from_eye * 0.33);
 +		float along = clamp(dot(place.xyz, v), 0.0, min(z, 1.0e5));
 +		float miss = length(place.xyz - v * along);
-+		add += colour.rgb * (exp(-miss * miss / (place.w * place.w * 0.1)) * 0.1 * colour.w);
++		add += tint * (exp(-miss * miss / max(width * width * 0.1, 1.0)) * 0.06 * colour.w);
 +	}
 +	o_col0 = vec4(add, 0.0);
 +}
@@ -2267,7 +2295,13 @@ index 0000000..d1fe000
 +		vec2 s = uv * vec2(p4.w * 1.6, p4.w) / 10.0;
 +		vec2 wob = vec2(value_noise(s + vec2(t * 1.1, 0.0)) + 0.5 * value_noise(s * 2.3 + vec2(0.0, t * 1.7)),
 +			value_noise(s + vec2(17.0, t * 0.9)) + 0.5 * value_noise(s * 2.1 + vec2(t * 1.5, 5.0))) - 0.75;
-+		uv += wob * (p2.z * smoothstep(60.0, 900.0, dist) * 2.0 / p4.w);
++		vec2 moved = uv + wob * (p2.z * smoothstep(60.0, 900.0, dist) * 2.0 / p4.w);
++		// not from something nearer than this point: the edge of a near thing (the sub) would be copied, wobbling, onto what lies
++		// behind it, a ghost of its outline
++		float dm = texelFetch(samp0, clamp(ivec2(moved * p5.xy), ivec2(0), size - 1), 0).r;
++		float zm = dm > 0.0 ? p0.y / max(dm - p0.x, 1.0e-12) : 1.0e6;
++		if (zm > z * 0.85)
++			uv = moved;
 +	}
 +	vec3 c = textureLod(samp1, uv, 0.0).rgb;
 +	// distant blur: far things a little soft, as through more water; a sample from something nearer does not count, so no edge bleeds
@@ -2461,7 +2495,7 @@ index 0000000..d1fe000
 +			g = vec2(0.0);
 +		float bias = p5.y * (1.0 + pos.z / 4000.0) + (ok < 0.5 ? 2.0 * texel : 0.0);
 +		// the turn of the sample pattern, fixed in the world (fine grain that stays put as the camera moves, not a pattern on the screen)
-+		float turn = dither(floor(t * 8.0)) * 6.2831853;
++		float turn = p7.z > 0.0 ? 0.0 : dither(floor(t * 8.0)) * 6.2831853;
 +		// what stands above the point's surface, and how far above on average: the four texels around it, then a disc as wide as the widest edge
 +		float widest = p6.w;
 +		// nothing to read this far outside the map's window
@@ -2501,7 +2535,7 @@ index 0000000..d1fe000
 +		// stripes. The player's map (p7.z) always gives way: the sub's own far sides are the game's to darken.
 +		float above = found > 0.0 ? above_sum / found : 0.0;
 +		float own = p7.z > 0.0 ? 1.0 : 1.0 - smoothstep(12.0, 40.0, above) * smoothstep(-0.35, -0.15, facing);
-+		float side = mix(1.0, smoothstep(0.0, 0.25, facing), own);
++		float side = mix(1.0, p7.z > 0.0 ? smoothstep(0.08, 0.3, facing) : smoothstep(0.0, 0.25, facing), own);
 +		lit = 1.0 - blocked * (p7.z > 0.0 ? smoothstep(1.0, 8.0, edge) : smoothstep(4.0, 48.0, edge)) * side;
 +		}
 +		// the near map (p7.x set) only inside its window, giving way to the far map (already drawn here) over its outer part, pixel by
@@ -3187,7 +3221,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..8682882 100644
+index 98483f2..f4036b5 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -4783,7 +4817,7 @@ index 98483f2..8682882 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6685,119 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6685,123 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -4820,9 +4854,13 @@ index 98483f2..8682882 100644
 +			}
 +		}
 +		// a frame the game set its camera for is lit however few things it draws (looking down at the seabed or up at the surface);
-+		// otherwise (menus) only a picture of many 3D draws is
++		// otherwise (menus) only a picture of many 3D draws is. It is lit before the first 2D draw onto the picture: a sprite, a draw
++		// reading the picture, or triangles drawn with no depth test (the radar's disc: looking up, it could come before any sprite and
++		// then the lighting went over it)
 +		else if (!s_ao.done && s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u) &&
-+				 ((rt && rt == s_ao.rt && m_vt.m_primclass == GS_SPRITE_CLASS) || (src && src->m_from_target == s_ao.rt)) &&
++				 ((rt && rt == s_ao.rt && m_vt.m_primclass == GS_SPRITE_CLASS) || (src && src->m_from_target == s_ao.rt) ||
++					 (rt && rt == s_ao.rt && m_vt.m_primclass == GS_TRIANGLE_CLASS &&
++						 (!m_cached_ctx.TEST.ZTE || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS))) &&
 +				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
 +		{
 +			const LightSwitches& sw = Switches();

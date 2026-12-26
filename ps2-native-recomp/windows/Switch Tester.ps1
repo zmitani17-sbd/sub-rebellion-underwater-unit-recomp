@@ -65,9 +65,22 @@ $Steps = @(
     (Step 'Extra: smoother effect edges' ([ordered]@{ PS2_LIGHT_TEMPORAL = '60' }) "Blends the lighting over frames for smoother edges. Experimental.`r`nWatch for: ghosting or smearing when moving." $true)
 )
 
+# The list on the right: untick an effect to turn it off; it stays off while you go on through the steps (until that effect's own
+# step comes, or you tick it again). Ticking one that is off turns it on at the value shown here.
+function Fx($name, $key, $on) { [pscustomobject]@{ Name = $name; Key = $key; On = $on } }
+$Effects = @(
+    (Fx 'Crease shading' 'PS2_AO' '50'), (Fx 'Water tint' 'PS2_WATER_COLOUR' '50'), (Fx 'Glow on bright things' 'PS2_BLOOM' '30'),
+    (Fx 'Reflections' 'PS2_REFLECTIONS' '50'), (Fx 'Sun highlights' 'PS2_GLINTS' '70'), (Fx 'Light ripples' 'PS2_CAUSTICS' '80'),
+    (Fx 'Ripples on everything' 'PS2_CAUSTICS_WORLD' '35'), (Fx 'Light rays (added)' 'PS2_GODRAYS' '45'), (Fx 'Absorption' 'PS2_ABSORPTION' '40'),
+    (Fx 'Murk' 'PS2_MURK' '25'), (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
+    (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Blast lights' 'PS2_LAMPS' '80'), (Fx 'Shadows (the map needs these too)' 'PS2_SHADOWS' '80'),
+    (Fx 'Shadow map' 'PS2_SHADOW_MAP' '100'), (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'), (Fx 'Extra: distant blur' 'PS2_DISTANCE_BLUR' '40'),
+    (Fx 'Extra: window overhead' 'PS2_SURFACE_WINDOW' '60'), (Fx 'Extra: smoother edges' 'PS2_LIGHT_TEMPORAL' '60')
+)
+
 $State = [pscustomobject]@{
-    Index = 0; Passed = [ordered]@{}; Off = $false; StepStart = Get-Date; Finished = $false; Kept = $false; Counter = 0
-    Results = New-Object System.Collections.ArrayList
+    Index = 0; Passed = [ordered]@{}; Forced = [ordered]@{}; Off = $false; StepStart = Get-Date; Finished = $false; Kept = $false; Counter = 0
+    Refreshing = $false; Results = New-Object System.Collections.ArrayList
 }
 
 function Current-Set([bool]$withStep) {
@@ -78,7 +91,28 @@ function Current-Set([bool]$withStep) {
         $s = $Steps[$State.Index].Set
         foreach ($k in $s.Keys) { $set[$k] = $s[$k] }
     }
+    foreach ($k in $State.Forced.Keys) { $set[$k] = $State.Forced[$k] }
     return $set
+}
+
+function Forced-Text { return (($State.Forced.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' ') }
+
+function Live-Tag {
+    $t = Step-Tag
+    if ($State.Off) { $t = "$t-off" }
+    return $t
+}
+
+# ticks in the list as the game has them now
+function Refresh-Effects {
+    $State.Refreshing = $true
+    $set = Current-Set (-not $State.Off)
+    for ($i = 0; $i -lt $Effects.Count; $i++) {
+        $v = 0.0
+        [void][double]::TryParse([string]$set[$Effects[$i].Key], [ref]$v)
+        $clbEffects.SetItemChecked($i, $v -gt 0)
+    }
+    $State.Refreshing = $false
 }
 
 # Writes switches.txt: your own lines as they are, the managed switches set to $set, and PS2_TEST_STEP so the game's frame-time file
@@ -132,8 +166,10 @@ function Apply-Step {
     $State.Counter++
     $State.Off = $false
     $btnAB.Text = 'Compare: turn this one off'
-    if ($State.Index -ge $Steps.Count) { Show-Finished; return }
+    if ($State.Index -ge $Steps.Count) { Show-Finished; Refresh-Effects; return }
     $s = $Steps[$State.Index]
+    # this step's own effect is tested now, even if you had turned it off in the list
+    foreach ($k in $s.Set.Keys) { if ($State.Forced.Contains($k)) { $State.Forced.Remove($k) } }
     Write-Switches (Current-Set $true) (Step-Tag)
     $State.StepStart = Get-Date
     $n = $Steps.Count
@@ -146,19 +182,20 @@ function Apply-Step {
     $txtNotes.Text = ''
     $btnAB.Enabled = $s.Set.Count -gt 0
     $btnBack.Enabled = $State.Index -gt 0
+    Refresh-Effects
 }
 
 function Log-Verdict([string]$verdict) {
     if ($State.Index -ge $Steps.Count) { return }
     $s = $Steps[$State.Index]
     $p = Read-Perf
-    $tag = Step-Tag
-    if ($State.Off) { $tag = "$tag-off" }
+    $tag = Live-Tag
     $ok = $p.ContainsKey('step') -and $p['step'] -eq $tag
     $sets = ($s.Set.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '
     $row = [pscustomobject]@{
         time = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'); step = $State.Index + 1; name = $s.Title; sets = $sets; verdict = $verdict
         notes = ($(if ($State.Off) { '[judged with this effect switched off] ' } else { '' }) + $txtNotes.Text.Replace("`r", ' ').Replace("`n", ' ')); kept_before = (($State.Passed.Keys) -join ' ')
+        changed_by_you = (Forced-Text)
         seconds = [math]::Round(((Get-Date) - $State.StepStart).TotalSeconds)
         game_saw_it = $ok
         frames = $(if ($ok) { $p['frames'] } else { '' }); avg_ms = $(if ($ok) { $p['avg_ms'] } else { '' })
@@ -171,32 +208,34 @@ function Log-Verdict([string]$verdict) {
     $line = "{0}  step {1}: {2} [{3}] -> {4}" -f $row.time, $row.step, $row.name, $(if ($sets) { $sets } else { 'stable set' }), $verdict
     if ($ok) { $line += "  | avg $($row.avg_ms) ms, 1% worst $($row.worst1pct_ms) ms, worst $($row.max_ms) ms, $($row.over_20ms) frames over 20 ms, $($row.frames) frames ($($row.lit_frames) lit)" }
     else { $line += '  | no frame times (the game had not picked up this step)' }
+    if ($row.changed_by_you) { $line += "  | changed by you in the list: $($row.changed_by_you)" }
     if ($row.notes) { $line += "  | notes: $($row.notes)" }
     Add-Content -Path $Txt -Value $line -Encoding UTF8
     $lstDone.Items.Insert(0, "$($row.step). $($s.Title): $verdict")
-    if ($verdict -eq 'Good') { foreach ($k in $s.Set.Keys) { $State.Passed[$k] = $s.Set[$k] } }
+    if ($verdict -eq 'Good') { foreach ($k in $s.Set.Keys) { $State.Passed[$k] = $s.Set[$k]; if ($State.Forced.Contains($k)) { $State.Forced.Remove($k) } } }
 }
 
 function Show-Finished {
     $State.Finished = $true
     $lblStep.Text = 'All steps done'
-    $lblSet.Text = 'Kept (marked Good): ' + $(if ($State.Passed.Count) { (($State.Passed.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '  ') } else { 'none' })
+    $lblSet.Text = 'Kept (marked Good): ' + $(if ($State.Passed.Count) { (($State.Passed.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join '  ') } else { 'none' }) + $(if ($State.Forced.Count) { "   Changed by you: $(Forced-Text)" } else { '' })
     $lblRestart.Visible = $false
-    $txtLook.Text = "Results: $Txt`r`n`r`n'Use what passed' writes switches.txt with the stable set plus everything you marked Good.`r`n'Back to stable' puts the stable set back.`r`nClosing without choosing puts switches.txt back as it was before the test."
+    $txtLook.Text = "Results: $Txt`r`n`r`n'Use what passed' writes switches.txt with the stable set plus everything you marked Good, with your changes in the list on top.`r`n'Back to stable' puts the stable set back.`r`nClosing without choosing puts switches.txt back as it was before the test."
     foreach ($b in @($btnGood, $btnFlicker, $btnWrong, $btnSlow, $btnCrash, $btnSkip, $btnAB)) { $b.Enabled = $false }
     $btnUse.Visible = $true
-    Write-Switches (Current-Set $false) 'done'
+    $State.Counter++
+    Write-Switches (Current-Set $false) (Step-Tag)
 }
 
 # ---- window ----
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'Sub Rebellion switch tester'
-$form.Size = New-Object System.Drawing.Size(780, 680)
+$form.Size = New-Object System.Drawing.Size(1090, 680)
 $form.StartPosition = 'CenterScreen'
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
 
 $lblIntro = New-Object System.Windows.Forms.Label
-$lblIntro.Text = "Start the game as usual and go into a mission (the lighting only runs in missions). Play each step for a minute, then pick a verdict. Each effect is turned on in the game within a second."
+$lblIntro.Text = "Start the game as usual and go into a mission (the lighting only runs in missions). Play each step for a minute, then pick a verdict. Each effect is turned on in the game within a second. Untick anything in the list on the right to turn it off; it stays off as you go on."
 $lblIntro.SetBounds(12, 8, 740, 40)
 $form.Controls.Add($lblIntro)
 
@@ -272,6 +311,31 @@ $chkTop.Text = 'Keep this window on top'
 $chkTop.SetBounds(12, 486, 300, 24)
 $form.Controls.Add($chkTop)
 
+$lblFx = New-Object System.Windows.Forms.Label
+$lblFx.Text = 'Effects on now (untick to turn off)'
+$lblFx.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
+$lblFx.SetBounds(770, 52, 296, 22)
+$form.Controls.Add($lblFx)
+$clbEffects = New-Object System.Windows.Forms.CheckedListBox
+$clbEffects.CheckOnClick = $true
+$clbEffects.IntegralHeight = $false
+$clbEffects.SetBounds(770, 78, 296, 466)
+foreach ($fx in $Effects) { [void]$clbEffects.Items.Add($fx.Name) }
+$form.Controls.Add($clbEffects)
+$btnAllOff = New-Object System.Windows.Forms.Button
+$btnAllOff.Text = 'All effects off'
+$btnAllOff.SetBounds(770, 552, 145, 32)
+$form.Controls.Add($btnAllOff)
+$btnClear = New-Object System.Windows.Forms.Button
+$btnClear.Text = 'Undo my changes'
+$btnClear.SetBounds(921, 552, 145, 32)
+$form.Controls.Add($btnClear)
+$lblFxNote = New-Object System.Windows.Forms.Label
+$lblFxNote.Text = "An effect's own step turns it on again for its test."
+$lblFxNote.ForeColor = [System.Drawing.Color]::DimGray
+$lblFxNote.SetBounds(770, 590, 296, 36)
+$form.Controls.Add($lblFxNote)
+
 $lstDone = New-Object System.Windows.Forms.ListBox
 $lstDone.SetBounds(12, 514, 470, 110)
 $form.Controls.Add($lstDone)
@@ -322,6 +386,47 @@ $btnAB.Add_Click({
     if ($State.Off) { Write-Switches (Current-Set $false) "$(Step-Tag)-off"; $btnAB.Text = 'Compare: turn it back on' }
     else { Write-Switches (Current-Set $true) (Step-Tag); $btnAB.Text = 'Compare: turn this one off' }
     $State.StepStart = Get-Date
+    Refresh-Effects
+})
+$clbEffects.Add_ItemCheck({
+    param($sender, $e)
+    if ($State.Refreshing) { return }
+    $fx = $Effects[$e.Index]
+    $k = $fx.Key
+    if ($e.NewValue -eq [System.Windows.Forms.CheckState]::Checked) {
+        # the value it would have from the stable set, what you kept or this step, else the list's own
+        $v = [string]$Stable[$k]
+        if ($State.Passed.Contains($k)) { $v = [string]$State.Passed[$k] }
+        if ($State.Index -lt $Steps.Count -and $Steps[$State.Index].Set.Contains($k)) { $v = [string]$Steps[$State.Index].Set[$k] }
+        $n = 0.0
+        [void][double]::TryParse($v, [ref]$n)
+        if ($n -le 0) { $v = $fx.On }
+        $State.Forced[$k] = $v
+        $what = "turned on $($fx.Name) ($k=$v)"
+    } else {
+        $State.Forced[$k] = '0'
+        $what = "turned off $($fx.Name) ($k=0)"
+    }
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): $what" -Encoding UTF8
+})
+$btnAllOff.Add_Click({
+    foreach ($fx in $Effects) { $State.Forced[$fx.Key] = '0' }
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): turned every effect off" -Encoding UTF8
+    Refresh-Effects
+})
+$btnClear.Add_Click({
+    $State.Forced.Clear()
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): undid the changes made in the list" -Encoding UTF8
+    Refresh-Effects
 })
 $btnStable.Add_Click({
     $r = [System.Windows.Forms.MessageBox]::Show('Put the stable set back in switches.txt now and stop testing?', 'Switch tester', 'YesNo')
@@ -341,8 +446,7 @@ $timer.Interval = 500
 $timer.Add_Tick({
     if ($State.Finished) { $lblApplied.Text = ''; $lblPerf.Text = ''; return }
     $p = Read-Perf
-    $want = Step-Tag
-    if ($State.Off) { $want = "$want-off" }
+    $want = Live-Tag
     if (-not $p.ContainsKey('step')) {
         $lblApplied.ForeColor = [System.Drawing.Color]::DarkOrange
         $lblApplied.Text = 'No word from the game yet: start it (rebuilt on 25 Dec or later) and go into a mission.'

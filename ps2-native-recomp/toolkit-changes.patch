@@ -92,10 +92,10 @@ index 735efdf..ac44136 100644
          return false;
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..85477c5
+index 0000000..970a380
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1361 @@
+@@ -0,0 +1,1406 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -1208,8 +1208,10 @@ index 0000000..85477c5
 +// finished picture's copy, whose pixel (0, 0) holds the colour so far (alpha 1 once there is one). p0.xy: the copy's size, p0.z: the
 +// game's fog colour (r + 256 g + 65536 b), p0.w: how far each frame moves toward the open water it shows (0 to 1). Open water is where
 +// nothing was drawn, looked for over the upper two thirds of the picture; a frame that shows none keeps the colour so far (looking down at
-+// the seabed changes nothing), and once there is a colour, a sample far from it is left out (an explosion or a glow drawn without depth).
-+// The first colour: the open water, or the fog's colour when none shows yet.
++// the seabed changes nothing). Once there is a colour, a sample far from it is left out, and of the rest only those near their own average
++// count (an explosion, its cloud, a shot or a glow drawn without depth is not water); with none near it but half the samples open water,
++// the place has changed and it starts from them. The first colour: the open water, or the fog's colour when none shows yet. It is taken
++// from the picture as the game drew it, before the lighting adds to it.
 +float4 ps_waterprobe(PS_INPUT input) : SV_Target0
 +{
 +	g_tex = input.t;
@@ -1218,9 +1220,11 @@ index 0000000..85477c5
 +	int2 size = ((int2)(p0.xy));
 +	int2 corner = ((int2)(0));
 +	float4 old = Colour.Load(int3(corner, 0));
-+	float old_light = luma(old.rgb);
-+	float3 sum = ((float3)(0.0));
-+	float found = 0.0;
++	bool have = old.a >= 0.5;
++	// the open water's samples: all of them, and those near the colour so far
++	float reach = 0.06 + 0.15 * luma(old.rgb);
++	float3 all_sum = ((float3)(0.0)), near_sum = ((float3)(0.0));
++	float all_found = 0.0, near_found = 0.0;
 +	[loop] for (int j = 0; j < 6; j++)
 +	{
 +		[loop] for (int i = 0; i < 8; i++)
@@ -1230,23 +1234,64 @@ index 0000000..85477c5
 +			if (Texture.Load(int3(px, 0)).r <= 0.0)
 +			{
 +				float3 c = Colour.Load(int3(px, 0)).rgb;
-+				// once there is a colour, only what is near it counts: an explosion, a flash or a glow drawn without depth is not water
-+				float l = luma(c);
-+				bool near_old = old.a < 0.5 || (l < old_light * 1.35 + 0.02 && l > old_light * 0.7 - 0.02 && length(c - old.rgb) < 0.12 + old_light * 0.3);
-+				if (near_old)
++				all_sum += c;
++				all_found += 1.0;
++				if (length(c - old.rgb) < reach)
 +				{
-+					sum += c;
-+					found += 1.0;
++					near_sum += c;
++					near_found += 1.0;
 +				}
 +			}
 +		}
 +	}
-+	float3 seen = found > 0.0 ? sum / found : fog_from(p0.z);
++	// those near the colour so far count; with none near it but half the samples open water, the place has changed (start from them)
++	float3 first = ((float3)(0.0));
++	float count = 0.0;
++	if (have && near_found > 0.0)
++	{
++		first = near_sum / near_found;
++		count = near_found;
++	}
++	else if (all_found > 0.0 && (!have || all_found >= 24.0))
++	{
++		first = all_sum / all_found;
++		count = all_found;
++	}
++	// then again from only the samples near that average: a flash, a glow, a blast's cloud or a shot drawn where nothing else is drawn
++	// is left out
++	if (count > 0.0)
++	{
++		float tight = 0.03 + 0.08 * luma(first);
++		float3 sum = ((float3)(0.0));
++		float found = 0.0;
++		[loop] for (int j = 0; j < 6; j++)
++		{
++			[loop] for (int i = 0; i < 8; i++)
++			{
++				float2 at = float2(0.07 + 0.123 * float(i), 0.06 + 0.11 * float(j));
++				int2 px = clamp(((int2)(at * p0.xy)), ((int2)(1)), size - 1);
++				if (Texture.Load(int3(px, 0)).r <= 0.0)
++				{
++					float3 c = Colour.Load(int3(px, 0)).rgb;
++					if (length(c - first) < tight)
++					{
++						sum += c;
++						found += 1.0;
++					}
++				}
++			}
++		}
++		if (found > 0.0)
++		{
++			first = sum / found;
++			count = found;
++		}
++	}
 +	float3 c;
-+	if (old.a < 0.5)
-+		c = seen;
++	if (!have)
++		c = count > 0.0 ? first : fog_from(p0.z);
 +	else
-+		c = found > 0.0 ? lerp(old.rgb, seen, p0.w * min(found / 12.0, 1.0)) : old.rgb;
++		c = count > 0.0 ? lerp(old.rgb, first, p0.w * min(count / 12.0, 1.0)) : old.rgb;
 +	o_col0 = float4(c, 1.0);
 +	return o_col0;
 +}
@@ -1459,10 +1504,10 @@ index 0000000..85477c5
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..988e963
+index 0000000..cdd0e47
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1324 @@
+@@ -0,0 +1,1369 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2561,16 +2606,20 @@ index 0000000..988e963
 +// finished picture's copy, whose pixel (0, 0) holds the colour so far (alpha 1 once there is one). p0.xy: the copy's size, p0.z: the
 +// game's fog colour (r + 256 g + 65536 b), p0.w: how far each frame moves toward the open water it shows (0 to 1). Open water is where
 +// nothing was drawn, looked for over the upper two thirds of the picture; a frame that shows none keeps the colour so far (looking down at
-+// the seabed changes nothing), and once there is a colour, a sample far from it is left out (an explosion or a glow drawn without depth).
-+// The first colour: the open water, or the fog's colour when none shows yet.
++// the seabed changes nothing). Once there is a colour, a sample far from it is left out, and of the rest only those near their own average
++// count (an explosion, its cloud, a shot or a glow drawn without depth is not water); with none near it but half the samples open water,
++// the place has changed and it starts from them. The first colour: the open water, or the fog's colour when none shows yet. It is taken
++// from the picture as the game drew it, before the lighting adds to it.
 +void ps_waterprobe()
 +{
 +	ivec2 size = ivec2(p0.xy);
 +	ivec2 corner = ivec2(0);
 +	vec4 old = texelFetch(samp1, corner, 0);
-+	float old_light = luma(old.rgb);
-+	vec3 sum = vec3(0.0);
-+	float found = 0.0;
++	bool have = old.a >= 0.5;
++	// the open water's samples: all of them, and those near the colour so far
++	float reach = 0.06 + 0.15 * luma(old.rgb);
++	vec3 all_sum = vec3(0.0), near_sum = vec3(0.0);
++	float all_found = 0.0, near_found = 0.0;
 +	for (int j = 0; j < 6; j++)
 +	{
 +		for (int i = 0; i < 8; i++)
@@ -2580,23 +2629,64 @@ index 0000000..988e963
 +			if (texelFetch(samp0, px, 0).r <= 0.0)
 +			{
 +				vec3 c = texelFetch(samp1, px, 0).rgb;
-+				// once there is a colour, only what is near it counts: an explosion, a flash or a glow drawn without depth is not water
-+				float l = luma(c);
-+				bool near_old = old.a < 0.5 || (l < old_light * 1.35 + 0.02 && l > old_light * 0.7 - 0.02 && length(c - old.rgb) < 0.12 + old_light * 0.3);
-+				if (near_old)
++				all_sum += c;
++				all_found += 1.0;
++				if (length(c - old.rgb) < reach)
 +				{
-+					sum += c;
-+					found += 1.0;
++					near_sum += c;
++					near_found += 1.0;
 +				}
 +			}
 +		}
 +	}
-+	vec3 seen = found > 0.0 ? sum / found : fog_from(p0.z);
++	// those near the colour so far count; with none near it but half the samples open water, the place has changed (start from them)
++	vec3 first = vec3(0.0);
++	float count = 0.0;
++	if (have && near_found > 0.0)
++	{
++		first = near_sum / near_found;
++		count = near_found;
++	}
++	else if (all_found > 0.0 && (!have || all_found >= 24.0))
++	{
++		first = all_sum / all_found;
++		count = all_found;
++	}
++	// then again from only the samples near that average: a flash, a glow, a blast's cloud or a shot drawn where nothing else is drawn
++	// is left out
++	if (count > 0.0)
++	{
++		float tight = 0.03 + 0.08 * luma(first);
++		vec3 sum = vec3(0.0);
++		float found = 0.0;
++		for (int j = 0; j < 6; j++)
++		{
++			for (int i = 0; i < 8; i++)
++			{
++				vec2 at = vec2(0.07 + 0.123 * float(i), 0.06 + 0.11 * float(j));
++				ivec2 px = clamp(ivec2(at * p0.xy), ivec2(1), size - 1);
++				if (texelFetch(samp0, px, 0).r <= 0.0)
++				{
++					vec3 c = texelFetch(samp1, px, 0).rgb;
++					if (length(c - first) < tight)
++					{
++						sum += c;
++						found += 1.0;
++					}
++				}
++			}
++		}
++		if (found > 0.0)
++		{
++			first = sum / found;
++			count = found;
++		}
++	}
 +	vec3 c;
-+	if (old.a < 0.5)
-+		c = seen;
++	if (!have)
++		c = count > 0.0 ? first : fog_from(p0.z);
 +	else
-+		c = found > 0.0 ? mix(old.rgb, seen, p0.w * min(found / 12.0, 1.0)) : old.rgb;
++		c = count > 0.0 ? mix(old.rgb, first, p0.w * min(count / 12.0, 1.0)) : old.rgb;
 +	o_col0 = vec4(c, 1.0);
 +}
 +
@@ -3221,7 +3311,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..f4036b5 100644
+index 98483f2..71badfe 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -3266,7 +3356,7 @@ index 98483f2..f4036b5 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +108,1550 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +108,1563 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -4378,6 +4468,29 @@ index 98483f2..f4036b5 100644
 +			if (colour)
 +				g_gs_device->CopyRect(rt, colour, GSVector4i(0, 0, size.x, size.y), 0, 0);
 +		}
++		// the water's own colour, steady from frame to frame (ps_waterprobe, PS2_WATER_STEADY), taken from the picture as the game drew it,
++		// before any of the lighting adds to it (a blast's light or glow would otherwise shift it): kept in a pixel of its own, put in a
++		// copy's corner for the probe (the colour so far) and later for the water pass. Started afresh after a gap or in another place.
++		const bool steady = water && sw.water_steady && under && (sw.absorption > 0.0f || sw.murk > 0.0f);
++		bool probed = false;
++		const auto probe_water = [&](GSTexture* from) {
++			if (!s_water_colour)
++				s_water_colour = g_gs_device->CreateRenderTarget(1, 1, GSTexture::Format::Color, false);
++			if (!s_water_colour || !from)
++				return;
++			static u32 last_frame = 0;
++			static float last_place[8] = {};
++			if (s_scene.frames - last_frame > 30 || std::memcmp(last_place, s_scene.water, sizeof(last_place)) != 0)
++				g_gs_device->ClearRenderTarget(s_water_colour, 0);
++			last_frame = s_scene.frames;
++			std::memcpy(last_place, s_scene.water, sizeof(last_place));
++			g_gs_device->CopyRect(s_water_colour, from, GSVector4i(0, 0, 1, 1), 0, 0);
++			float q[32] = {static_cast<float>(size.x), static_cast<float>(size.y), effects[15], 0.05f};
++			g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::WaterProbe, depth, from, s_water_colour, q);
++			probed = true;
++		};
++		if (steady && colour)
++			probe_water(colour);
 +		if ((environment || sw.window > 0.0f) && colour && under)
 +		{
 +			// what the camera sees now goes into the picture of the surroundings; then the surface's mirror from it, under what the
@@ -4746,23 +4859,13 @@ index 98483f2..f4036b5 100644
 +				w[28] = under ? sw.blur : 0.0f;
 +				w[29] = sw.blur_start;
 +				w[30] = sw.blur_start * 3.0f;
-+				// the water's own colour, steady from frame to frame (ps_waterprobe): kept in a pixel of its own, put in the copy's corner for
-+				// the probe (the colour so far) and for the water pass (the colour now). Started afresh after a gap or in another place.
-+				if (sw.water_steady && under && (w[8] > 0.0f || w[9] > 0.0f))
++				// the steady colour (taken above, from the picture as the game drew it; here only when nothing else needed a copy then)
++				if (steady && (w[8] > 0.0f || w[9] > 0.0f))
 +				{
-+					if (!s_water_colour)
-+						s_water_colour = g_gs_device->CreateRenderTarget(1, 1, GSTexture::Format::Color, false);
-+					if (s_water_colour)
++					if (!probed)
++						probe_water(colour);
++					if (probed)
 +					{
-+						static u32 last_frame = 0;
-+						static float last_place[8] = {};
-+						if (s_scene.frames - last_frame > 30 || std::memcmp(last_place, s_scene.water, sizeof(last_place)) != 0)
-+							g_gs_device->ClearRenderTarget(s_water_colour, 0);
-+						last_frame = s_scene.frames;
-+						std::memcpy(last_place, s_scene.water, sizeof(last_place));
-+						g_gs_device->CopyRect(s_water_colour, colour, GSVector4i(0, 0, 1, 1), 0, 0);
-+						float q[32] = {static_cast<float>(size.x), static_cast<float>(size.y), effects[15], 0.08f};
-+						g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::WaterProbe, depth, colour, s_water_colour, q);
 +						g_gs_device->CopyRect(s_water_colour, colour, GSVector4i(0, 0, 1, 1), 0, 0);
 +						w[27] = 1.0f;
 +					}
@@ -4817,7 +4920,7 @@ index 98483f2..f4036b5 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6685,123 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6698,123 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -6022,7 +6125,7 @@ index c5bc3bb..45411d6 100644
  enum class Role { Emulation, Vu, Render };
  
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index a79af89..c89b429 100644
+index a79af89..0769052 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -31,6 +31,7 @@
@@ -6041,7 +6144,15 @@ index a79af89..c89b429 100644
  #include <cstdio>
  #include <cstring>
  #include <fstream>
-@@ -320,6 +322,62 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -60,6 +62,7 @@
+ #include <string>
+ #include <thread>
+ #include <vector>
++#include <unordered_map>
+ #endif
+ 
+ namespace ps2 {
+@@ -320,6 +323,62 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -6104,7 +6215,7 @@ index a79af89..c89b429 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -335,10 +393,12 @@ void apply_patches(bool boot) {
+@@ -335,10 +394,12 @@ void apply_patches(bool boot) {
          if (boot ? p.place == 1 : p.place == 0) continue;
          write_patch_word(p.address, p.bytes, p.value);
      }
@@ -6117,7 +6228,7 @@ index a79af89..c89b429 100644
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
  }
-@@ -1634,22 +1694,552 @@ bool load_patches(const std::string &path) {
+@@ -1634,22 +1695,574 @@ bool load_patches(const std::string &path) {
  }
  
  bool load_widescreen_patches(const std::string &path) {
@@ -6162,10 +6273,10 @@ index a79af89..c89b429 100644
 +        }
          g_options.wide_patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
 +    }
-+    std::fclose(f);
-+    return true;
-+}
-+
+     std::fclose(f);
+     return true;
+ }
+ 
 +// ---- 2D pictures in the wide picture ------------------------------------------------------------------------------------------------
 +// A widened picture stretches everything the game draws in 2D. A game with a ui.txt gets that put right: the build calls ui_added() at the
 +// start of the function that takes the game's finished drawing packets (scripts/ui_hook.py), the return addresses on the stack tell which
@@ -6292,6 +6403,7 @@ index a79af89..c89b429 100644
 +    float reach = 1.0f, red = 1.0f, green = 0.7f, blue = 0.4f;
 +    float strength = 1.0f;  // a line that names a switch (PS2_...) takes it in percent; 0 when the switch is not set
 +    float away = 0.0f;      // "far=<units>": none nearer the player than that (a torpedo still on the sub)
++    float flash = 0.0f;     // "flash=<frames>": the light fades from full as the object ages, by e^-(age / frames) (a blast's flash)
 +};
 +std::vector<LampKind> g_lamp_kinds;
 +
@@ -6380,6 +6492,7 @@ index a79af89..c89b429 100644
 +                    kind.strength = value ? std::max(static_cast<float>(std::atof(value)) / 100.0f, 0.0f) : 0.0f;
 +                }
 +                if (const char *at = std::strstr(line, "far=")) kind.away = static_cast<float>(std::atof(at + 4));
++                if (const char *at = std::strstr(line, "flash=")) kind.flash = static_cast<float>(std::atof(at + 6));
 +                kind.position = static_cast<std::uint32_t>(position);
 +                kind.size = static_cast<std::uint32_t>(size);
 +                kind.colour = static_cast<std::uint32_t>(colour);
@@ -6387,7 +6500,7 @@ index a79af89..c89b429 100644
 +            }
 +        }
 +    }
-     std::fclose(f);
++    std::fclose(f);
 +    if (!g_scene.view || !g_scene.proj || !g_scene.screen || !g_scene.light) g_scene = {};
 +    if (g_scene.view) load_water_lines(path);
 +    return g_scene.view != 0;
@@ -6536,9 +6649,9 @@ index a79af89..c89b429 100644
 +        }
 +        if (own) ++kept;
 +    }
-     return true;
- }
- 
++    return true;
++}
++
 +void lamp_drawn(Cpu &c, int kind_index) {
 +    if (kind_index < 0 || static_cast<std::size_t>(kind_index) >= g_lamp_kinds.size()) return;
 +    const LampKind &kind = g_lamp_kinds[static_cast<std::size_t>(kind_index)];
@@ -6568,6 +6681,10 @@ index a79af89..c89b429 100644
 +            if (dx * dx + dy * dy + dz * dz < kind.away * kind.away) return;
 +        }
 +    }
++    static const bool log_lamps = std::getenv("PS2_LAMPS_LOG") != nullptr;
++    if (log_lamps)
++        std::fprintf(stderr, "[lamps] frame %u kind %d object %08x size %.3f colour %08x\n", static_cast<unsigned>(frame_count()), kind_index, object,
++                     word_float(object + kind.size), kind.colour ? ld32(object + kind.colour) : 0u);
 +    if (kind.colour) {
 +        // the sprite's tint: its hue when it has one; a grey tint (most blasts: a white tint on an orange picture) takes the kind's colour
 +        const std::uint32_t rgb = ld32(object + kind.colour);
@@ -6590,6 +6707,22 @@ index a79af89..c89b429 100644
 +        lamp.blue = kind.blue;
 +    }
 +    lamp.strength = kind.strength;
++    if (kind.flash > 0.0f) {
++        // how long this object has been drawn: a blast's light is brightest when it appears and fades, rather than staying full for the
++        // sprite's whole life and going out at once (an object seen again after a gap is a new one in the same place in memory)
++        struct Seen {
++            std::uint64_t first = 0, last = 0;
++        };
++        static std::unordered_map<std::uint32_t, Seen> seen;
++        const std::uint64_t now = frame_count();
++        Seen &it = seen[object];
++        if (it.last == 0 || now - it.last > 4) it.first = now;
++        it.last = now;
++        if (seen.size() > 256)
++            for (auto i = seen.begin(); i != seen.end();) i = now - i->second.last > 120 ? seen.erase(i) : std::next(i);
++        lamp.strength *= std::exp(-static_cast<float>(now - it.first) / kind.flash);
++        if (lamp.strength < 0.01f) return;
++    }
 +    if (g_lamp_count < kMaxLamps) {
 +        g_lamps[g_lamp_count++] = lamp;
 +        return;

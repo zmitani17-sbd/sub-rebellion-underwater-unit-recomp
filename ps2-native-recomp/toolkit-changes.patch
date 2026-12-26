@@ -3453,7 +3453,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..00dffb7 100644
+index 98483f2..861945e 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,20 @@
@@ -3505,7 +3505,7 @@ index 98483f2..00dffb7 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +115,1896 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +115,1959 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3575,8 +3575,12 @@ index 98483f2..00dffb7 100644
 +		// shifted the water's tint for the frame it was drawn in)
 +		u32 fogs[4] = {};
 +		u32 fog_draws[4] = {};
++		u8 trigger = 0; // what the picture was lit at (the switch tester's history): 1 a sprite reading the picture, 2 a sprite, 3 triangles
 +	} s_ao;
-+	u32 s_scene_fog = 0; // the scene's fog colour, kept from frame to frame
++	u32 s_scene_fog = 0; // the scene's fog colour, kept from frame to frame, as the effects use it (it fades, see SceneConstants)
++	u32 s_frame_fog = 0, s_frame_fog_draws = 0; // this frame's (the fogged draws' most common colour)
++	float s_fog_rgb[3] = {}; // the faded colour
++	u32 s_fog_frame = 0xffffffffu, s_fog_seen = 0, s_frame_fog_last = 0;
 +
 +	struct SceneInfo
 +	{
@@ -3746,18 +3750,34 @@ index 98483f2..00dffb7 100644
 +		p[11] = -(sc[13] - s_ao.ofy) / sc[5];
 +		p[12] = pr[0] / w;
 +		p[13] = pr[5] / w;
++		// once a frame: the fog colour most of the scene's draws use, faded into the one the effects use (about a fifth of the way a lit
++		// frame, so a change the game makes for a blast comes and goes in a quarter of a second instead of at once); taken whole after a
++		// pause or at the start of a place
++		if (s_fog_frame != s_scene.frames)
 +		{
 +			int most = -1;
 +			for (int i = 0; i < 4; i++)
 +				if (s_ao.fog_draws[i] > 0 && (most < 0 || s_ao.fog_draws[i] > s_ao.fog_draws[most]))
 +					most = i;
-+			if (most >= 0 && s_ao.fogs[most] != s_scene_fog)
++			if (most >= 0)
 +			{
++				const u32 f = s_ao.fogs[most];
++				s_frame_fog = f;
++				s_frame_fog_draws = s_ao.fog_draws[most];
++				const float target[3] = {static_cast<float>(f & 0xFF), static_cast<float>((f >> 8) & 0xFF), static_cast<float>((f >> 16) & 0xFF)};
++				const bool fresh = s_fog_frame == 0xffffffffu || s_scene.frames - s_fog_seen > 30;
++				for (int i = 0; i < 3; i++)
++					s_fog_rgb[i] = fresh ? target[i] : s_fog_rgb[i] + (target[i] - s_fog_rgb[i]) * 0.2f;
++				s_fog_seen = s_scene.frames;
++				const u32 used = static_cast<u32>(std::lround(s_fog_rgb[0])) | (static_cast<u32>(std::lround(s_fog_rgb[1])) << 8) |
++				                 (static_cast<u32>(std::lround(s_fog_rgb[2])) << 16);
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
-+				if (trace)
-+					std::fprintf(stderr, "[light] fog colour %06x (%u of the fogged draws), was %06x\n", s_ao.fogs[most], s_ao.fog_draws[most], s_scene_fog);
-+				s_scene_fog = s_ao.fogs[most];
++				if (trace && f != s_frame_fog_last)
++					std::fprintf(stderr, "[light] fog colour %06x (%u of the fogged draws), was %06x\n", f, s_ao.fog_draws[most], s_frame_fog_last);
++				s_frame_fog_last = f;
++				s_scene_fog = used;
 +			}
++			s_fog_frame = s_scene.frames;
 +		}
 +		p[15] = static_cast<float>(s_scene_fog);
 +
@@ -5289,12 +5309,54 @@ index 98483f2..00dffb7 100644
 +		std::filesystem::rename(temp, out, error);
 +	}
 +
++	// the last ten seconds of lit frames, for the switch tester's "It shifted just now" (switch-test-history.txt next to switches.txt):
++	// what the picture was lit at, how much 3D came after, the fog colour the game used and the one the effects used, the sun, the lamps
++	std::vector<std::string> s_history;
++	size_t s_history_next = 0;
++
++	void HistoryAdd()
++	{
++		char line[256];
++		std::snprintf(line, sizeof(line), "frame %u draws %u late %u lit_at %s fog %06x (%u draws) used %06x sun %.3f %.3f %.3f %.3f lamps %u step %s",
++			s_scene.frames, s_ao.draws, s_ao.late,
++			s_ao.trigger == 1 ? "picture-read" : (s_ao.trigger == 2 ? "sprite" : (s_ao.trigger == 3 ? "triangles" : "-")), s_frame_fog,
++			s_frame_fog_draws, s_scene_fog, s_scene.light[0], s_scene.light[1], s_scene.light[2], s_scene.light[3], s_scene.lamp_count,
++			s_perf.step.empty() ? "-" : s_perf.step.c_str());
++		constexpr size_t kKeep = 300;
++		if (s_history.size() < kKeep)
++			s_history.emplace_back(line);
++		else
++			s_history[s_history_next] = line;
++		s_history_next = (s_history_next + 1) % kKeep;
++	}
++
++	void WriteHistory(const std::filesystem::path& file)
++	{
++		std::filesystem::path out = file;
++		out.replace_filename("switch-test-history.txt");
++		std::filesystem::path temp = out;
++		temp += ".new";
++		{
++			std::ofstream f(temp, std::ios::binary | std::ios::trunc);
++			if (!f)
++				return;
++			f << "# the last lit frames, oldest first (lit_at: what the picture was lit at; late: 3D draws after it; fog: the game's, used: the effects')\n";
++			const size_t n = s_history.size();
++			for (size_t i = 0; i < n; i++)
++				f << s_history[(s_history_next + i) % n] << '\n';
++		}
++		std::error_code error;
++		std::filesystem::rename(temp, out, error);
++	}
++
 +	// Called at each vertical blank (lit: the lighting ran in the frame that ends). Twice a second: has switches.txt changed?
 +	void LiveSwitches(bool lit)
 +	{
 +		static const std::filesystem::path file = SwitchFile();
 +		if (file.empty())
 +			return;
++		if (lit)
++			HistoryAdd();
 +		const auto now = std::chrono::steady_clock::now();
 +		if (s_perf.last.time_since_epoch().count() != 0)
 +		{
@@ -5384,6 +5446,7 @@ index 98483f2..00dffb7 100644
 +			seen = time;
 +		}
 +		WritePerf(file, now);
++		WriteHistory(file);
 +	}
 +} // namespace
 +
@@ -5402,7 +5465,7 @@ index 98483f2..00dffb7 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7038,145 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7101,146 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5462,6 +5525,7 @@ index 98483f2..00dffb7 100644
 +				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
 +		{
 +			const LightSwitches& sw = Switches();
++			s_ao.trigger = (src && src->m_from_target == s_ao.rt) ? 1 : (m_vt.m_primclass == GS_SPRITE_CLASS ? 2 : 3);
 +			{
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +				if (trace)
@@ -5548,7 +5612,7 @@ index 98483f2..00dffb7 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7697,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +7761,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5575,7 +5639,7 @@ index 98483f2..00dffb7 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7830,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +7894,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5590,7 +5654,7 @@ index 98483f2..00dffb7 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12345,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12409,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;

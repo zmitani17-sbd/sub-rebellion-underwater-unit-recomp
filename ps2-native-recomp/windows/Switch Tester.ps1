@@ -11,6 +11,7 @@ $Root = $PSScriptRoot
 $GameDir = Join-Path $Root 'games\Sub-Rebellion'
 $SwitchFile = Join-Path $GameDir 'switches.txt'
 $PerfFile = Join-Path $GameDir 'switch-test-perf.txt'
+$HistoryFile = Join-Path $GameDir 'switch-test-history.txt'
 $OutDir = Join-Path $GameDir 'switch-tests'
 $Csv = Join-Path $OutDir 'results.csv'
 $Txt = Join-Path $OutDir 'results.txt'
@@ -278,6 +279,16 @@ $btnAB = New-Object System.Windows.Forms.Button
 $btnAB.Text = 'Compare: turn this one off'
 $btnAB.SetBounds(12, 308, 240, 34)
 $form.Controls.Add($btnAB)
+$btnShift = New-Object System.Windows.Forms.Button
+$btnShift.Text = 'It shifted just now'
+$btnShift.SetBounds(262, 308, 200, 34)
+$btnShift.BackColor = [System.Drawing.Color]::FromArgb(255, 235, 190)
+$form.Controls.Add($btnShift)
+$lblShift = New-Object System.Windows.Forms.Label
+$lblShift.Text = 'Press it right after a tint shift: it saves what the game did over the last 10 seconds.'
+$lblShift.ForeColor = [System.Drawing.Color]::DimGray
+$lblShift.SetBounds(470, 304, 290, 40)
+$form.Controls.Add($lblShift)
 
 function New-Verdict($text, $x, $colour) {
     $b = New-Object System.Windows.Forms.Button
@@ -434,6 +445,20 @@ $btnStable.Add_Click({
 })
 $btnUse.Add_Click({ Write-Switches (Current-Set $false) ''; Copy-Item $SwitchFile (Join-Path $OutDir "switches-passed-$Stamp.txt") -Force; $State.Kept = $true; $form.Close() })
 $btnFolder.Add_Click({ Start-Process explorer.exe $OutDir })
+$btnShift.Add_Click({
+    $name = "shift-$(Get-Date -Format 'yyyy-MM-dd_HHmmss').txt"
+    $what = $txtNotes.Text.Replace("`r", ' ').Replace("`n", ' ')
+    $set = Current-Set (-not $State.Off)
+    $on = ($set.GetEnumerator() | Where-Object { $_.Value -ne '0' } | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '
+    try {
+        $lines = @("# marked $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') at step $($State.Index + 1); notes: $what", "# switches: $on") + [System.IO.File]::ReadAllLines($HistoryFile)
+        [System.IO.File]::WriteAllLines((Join-Path $OutDir $name), $lines)
+        Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): marked a tint shift, saved $name$(if ($what) { "  | notes: $what" })" -Encoding UTF8
+        $btnShift.Text = 'Saved - press again next time'
+    } catch {
+        $btnShift.Text = 'No history yet (rebuild?)'
+    }
+})
 $chkTop.Add_CheckedChanged({ $form.TopMost = $chkTop.Checked })
 $form.Add_FormClosing({
     if (-not $State.Kept) {

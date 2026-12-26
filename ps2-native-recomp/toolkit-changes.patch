@@ -3157,7 +3157,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..8346383 100644
+index 98483f2..6c1edda 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -3202,7 +3202,7 @@ index 98483f2..8346383 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +108,1522 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +108,1529 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -4118,8 +4118,15 @@ index 98483f2..8346383 100644
 +					const int run = std::countr_one(bits >> first);
 +					bits &= run >= 32 ? 0u : ~(((1u << run) - 1u) << first);
 +					const int x0 = first * per, x1 = std::min(n, (first + run) * per);
-+					tex->Update(GSVector4i(x0, r0, x1, r1), m.height.data() + static_cast<size_t>(r0) * n + x0, pitch);
-+					bytes += static_cast<size_t>(x1 - x0) * (r1 - r0) * sizeof(float);
++					// packed into rows of the rectangle's own width: the backends copy a whole pitch of bytes from each row, so a
++					// rectangle read in place from the map, away from its left edge, would run past the map's end on its last row
++					const int w = x1 - x0, h = r1 - r0;
++					static std::vector<float> packed;
++					packed.resize(static_cast<size_t>(w) * h);
++					for (int r = 0; r < h; r++)
++						std::memcpy(packed.data() + static_cast<size_t>(r) * w, m.height.data() + static_cast<size_t>(r0 + r) * n + x0, w * sizeof(float));
++					tex->Update(GSVector4i(x0, r0, x1, r1), packed.data(), w * static_cast<int>(sizeof(float)));
++					bytes += static_cast<size_t>(w) * h * sizeof(float);
 +				}
 +			}
 +		}
@@ -4725,7 +4732,7 @@ index 98483f2..8346383 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6657,119 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6664,119 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  

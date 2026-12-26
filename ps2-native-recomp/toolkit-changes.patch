@@ -6524,16 +6524,19 @@ index 4275688..9d554bc 100644
      case 0x7D: r.p = efu_arctangent(v.w[fsf], fp::kOne); break;
      case 0x7E: r.p = efu_known<efu_exponential>(v.w[fsf]); break;
 diff --git a/runtime/src/gs/backend.hpp b/runtime/src/gs/backend.hpp
-index 420b4df..a183f69 100644
+index 420b4df..6f33f2e 100644
 --- a/runtime/src/gs/backend.hpp
 +++ b/runtime/src/gs/backend.hpp
-@@ -93,6 +93,9 @@ struct Backend {
+@@ -93,6 +93,12 @@ struct Backend {
      BackendStats (*stats)();
      double (*busy_ms)();  // the chip's time since the start, with a window or BackendOptions::stats; else 0
      void (*close)();
 +    // The game's camera and sun for the frame whose drawing comes next (gs::post_scene): view, projection and screen matrices, 16 floats
 +    // each, then the direction toward the sun, 4 floats. For lighting effects; may be null.
 +    void (*scene)(const float *data, std::uint32_t count) = nullptr;
++    // PS2_SMOOTH: draws the pictures in between that are due, waiting up to max_wait_ms for one; the ms to the next one, or -1 for none.
++    // Called by the drawing thread each time round (render_pending).
++    int (*pump)(int max_wait_ms) = nullptr;
  };
  
  void offer(const Backend &backend);  // host/main.cpp: one is linked into this program; PS2_GS=<its name> takes it
@@ -6578,7 +6581,7 @@ index ec28d3c..c89a757 100644
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index 2a27611..01e6fec 100644
+index 2a27611..1649936 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -2439,6 +2439,14 @@ std::uint32_t g_present_frame = 0;
@@ -6596,7 +6599,32 @@ index 2a27611..01e6fec 100644
  void post_present() {
      const DisplayRegs regs = display_regs();
      if (backend_on()) {
-@@ -2511,6 +2519,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2454,6 +2462,13 @@ void post_present() {
+ 
+ static void serve_renderer(bool other);
+ 
++// PS2_SMOOTH (pcsx2/wire.cpp): the pictures in between that are due; with max_wait_ms, waiting for one due within that time. The ms to the
++// next one, or -1 for none.
++static int pump_backend(int max_wait_ms) {
++    if (const Backend *b = backend(); b && b->pump) return b->pump(max_wait_ms);
++    return -1;
++}
++
+ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+     queue::role() = queue::Role::Render;
+     queue::Header h;
+@@ -2470,8 +2485,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+     static double cpu_at_start = 0;
+     const bool hitch_on = hitch::on();
+     trip::serve_all();
++    pump_backend(0);
+     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
+         trip::serve_all();  // a thread that touched a depth download's memory waits for its bytes
++        if (!(n & 7u)) pump_backend(0);
+         if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+         bool presented = false;
+         hitch::Clock::time_point step_start{};
+@@ -2511,6 +2528,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          }
          case queue::kState: serve_state(payload); break;
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
@@ -6610,6 +6638,15 @@ index 2a27611..01e6fec 100644
          case queue::kIdle:
              flush_and_wait();
              g_idle_done.fetch_add(1);
+@@ -2589,6 +2613,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+             return Rendered::presented;
+         }
+     }
++    // a picture in between due soon: waited for here, to the moment (the window's own wait is coarser), and the loop comes back at once
++    if (const int next = pump_backend(8); next >= 0 && next <= 8) return Rendered::busy;
+     return Rendered::idle;
+ }
+ 
 diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
 index 95174e5..be4ad34 100644
 --- a/runtime/src/gs/gs.hpp
@@ -6696,7 +6733,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..bbf38fa 100644
+index 375ba70..b1f31ca 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6707,7 +6744,17 @@ index 375ba70..bbf38fa 100644
  #include "PerformanceMetrics.h"
  #include "SaveState.h"
  #include "VMManager.h"
-@@ -494,13 +495,23 @@ void switch_pack(bool on)
+@@ -30,6 +31,9 @@
+ 
+ #include <algorithm>
+ #include <bit>
++#include <chrono>
++#include <thread>
++#include <unordered_map>
+ #include <cstdlib>
+ #include <cstring>
+ 
+@@ -494,13 +498,23 @@ void switch_pack(bool on)
  	GSUpdateConfig(next);
  }
  
@@ -6732,7 +6779,7 @@ index 375ba70..bbf38fa 100644
  	EmuConfig.CurrentAspectRatio = EmuConfig.GS.AspectRatio; // the one the present reads
  	EmuConfig.GS.FXAA = false;
  	// PS2_NO_DEINTERLACE (as for the other renderers): each field as it is, without the half-height field's offset of one line on
-@@ -512,6 +523,14 @@ bool open(const BackendOptions& options)
+@@ -512,6 +526,14 @@ bool open(const BackendOptions& options)
  	const std::string pack = pack_folder();
  	GSTextureReplacements::SetExplicitDirectory(pack);
  	EmuConfig.GS.LoadTextureReplacements = !pack.empty();
@@ -6747,7 +6794,1110 @@ index 375ba70..bbf38fa 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -660,6 +679,20 @@ void vsync(const PrivRegs& regs)
+@@ -599,10 +621,1058 @@ struct Guard
+ };
+ Guard g_guard;
+ 
++void vsync_now(const PrivRegs& regs);
++bool picture_now(std::vector<std::uint32_t>& rgba, std::uint32_t& width, std::uint32_t& height);
++void dump_picture(u64 vsync, int index, int count);
++
++// ---- PS2_SMOOTH: smooth motion while the game ticks at 30 -----------------------------------------------------------------------------
++// PS2_SMOOTH=<pictures a second> (60 to 300; 0 or unset: off). A game that draws one picture every second refresh (Sub Rebellion's
++// play: its world steps 30 times a second) gets pictures in between: each of its pictures is held when it comes, every vertex in it is
++// matched with the same one in the picture before (in the same kind of drawing: its texture and kind of shape, then by its texture
++// coordinates or colour, so a mesh that culls a few triangles more or less still matches), and the picture is drawn again several times
++// with the vertices part of the way from where they were to where they are, the last time as it is. The game's own clock is untouched:
++// it still steps 30 times a second; only what is drawn in between is new. The cost: the picture comes one refresh later (about 17 ms),
++// and the graphics card draws each of the game's pictures as many times as there are pictures in its time (4 at 120, 8 at 240).
++// What has no match (a shot that just appeared, a vertex of a triangle that was culled the picture before) moves with its shape's
++// matched vertices; a shape that has no match at all, or would jump further than a fifth of the screen, stays where it is.
++// When the game draws a picture every refresh (menus, films), nothing is held. The number of pictures in between drops by itself when
++// the card cannot draw them in time. PS2_SMOOTH_LOG=1 says how it goes every 10 seconds.
++namespace smooth
++{
++	struct Event
++	{
++		u8 kind; // 0: a transfer (offset in quadwords, count), 1: a packet's end, 2: the game's camera (offset in floats, count)
++		u8 path;
++		u32 offset, count;
++	};
++	enum Format : u8 { kPackedXyz, kPackedXyzf, kRegXyz, kRegXyzf };
++	struct Vertex
++	{
++		u32 offset;  // byte offset of the 64-bit word (register format) or the quadword (packed) in the frame's data
++		u8 format;
++		u16 x, y;
++		u32 z;
++		u64 key;     // its texture coordinates (ST or UV), else its colour
++	};
++	struct Group
++	{
++		u64 key = 0;
++		u32 first = 0, count = 0;
++		s32 cx = 0, cy = 0, span = 0;
++		bool depth = false;  // drawn with a depth test (part of the 3D)
++		u32 fbp = 0;         // the buffer it is drawn into
++		s32 tex_page = -1;   // the texture's place in pages (as FBP counts), -1 untextured
++		bool flat = true;    // all its vertices at one Z (a 2D picture: the HUD, a full-screen pass)
++	};
++	struct Frame
++	{
++		std::unordered_map<u32, u32> targets; // FRAME's FBP -> vertices drawn into it
++		std::vector<Quad> data;
++		size_t qwords = 0;
++		std::vector<Event> events;
++		std::vector<float> scene;
++		std::vector<Vertex> verts;
++		std::vector<Group> groups;
++		bool clean = true; // every path between packets at its start and end: it can be drawn again
++		void clear()
++		{
++			qwords = 0;
++			events.clear();
++			targets.clear();
++			scene.clear();
++			verts.clear();
++			groups.clear();
++			clean = true;
++		}
++		bool empty() const { return events.empty(); }
++		// a picture: something sent to the GS (the game's camera alone comes the refresh before its picture, and goes with it)
++		bool drawing() const
++		{
++			for (const Event& e : events)
++				if (e.kind == 0)
++					return true;
++			return false;
++		}
++	};
++	struct PathParse
++	{
++		u32 nloop = 0, nreg = 0, reg = 0;
++		u8 flg = 0;
++		u8 regs[16] = {};
++	};
++
++	int g_target = -1; // pictures a second asked for; 0 off
++	Frame g_pending, g_held, g_prev_store;
++	bool g_have_prev = false;
++	PathParse g_parse[4];
++	u64 g_prim = 0, g_tex0[2] = {}, g_frame[2] = {}, g_test[2] = {}, g_rgba = 0, g_st = 0, g_uv = 0;
++	bool g_need_group = true;
++	int g_group_path = 0;
++
++	// the schedule of the held picture's drawings
++	bool g_running = false;
++	int g_k = 0, g_next = 0;
++	std::chrono::steady_clock::time_point g_start;
++	double g_step_ms = 0.0;
++	bool g_real_done = false;
++	std::vector<Quad> g_work;
++	std::vector<s32> g_fx, g_fy;   // per held vertex: where it was (raw), or INT32_MIN for no match
++	std::vector<u32> g_fz;
++	std::vector<float> g_scene_from;
++	PrivRegs g_regs{};
++	// the shown buffer: the game draws a picture into one buffer while the TV shows the other and swaps them at its next picture, so
++	// the drawings are shown from the buffer they go into (g_show: its FBP, or -1 to show what the game asks)
++	int g_show = -1;
++	u32 g_disp_now = 0xFFFF, g_disp_other = 0xFFFF;
++	u64 g_vsyncs = 0, g_last_content = 0, g_last_gap = 0;
++	std::chrono::steady_clock::time_point g_last_vsync;
++	double g_vsync_ms = 1000.0 / 59.94;
++	double g_cost_ms = 0.0;   // one drawing and present, averaged
++	// PS2_SMOOTH_LOG
++	u64 g_log_presents = 0, g_log_ticks = 0, g_log_matched = 0, g_log_verts = 0, g_log_late = 0, g_log_k = 0;
++	std::chrono::steady_clock::time_point g_log_at;
++
++	bool on()
++	{
++		if (g_target < 0)
++		{
++			const char* text = std::getenv("PS2_SMOOTH");
++			const int v = text ? std::atoi(text) : 0;
++			g_target = v <= 0 ? 0 : std::clamp(v, 60, 300);
++			if (g_target)
++				std::fprintf(stderr, "[smooth] PS2_SMOOTH=%d: pictures in between while the game draws one every second refresh\n", g_target);
++		}
++		return g_target > 0;
++	}
++
++	u64 group_key(int path)
++	{
++		const u64 ctxt = (g_prim >> 9) & 1;
++		const u64 tme = (g_prim >> 4) & 1;
++		u64 k = static_cast<u64>(path & 3) | ((g_prim & 7) << 2) | (tme << 5) | (((g_prim >> 8) & 1) << 6) | (ctxt << 7);
++		if (tme)
++			k |= (g_tex0[ctxt] & 0x3FFF) << 8 | ((g_tex0[ctxt] >> 20) & 0x3F) << 22;
++		// the target's format and width, not its address: the game draws its pictures into two buffers by turns
++		k |= ((g_frame[ctxt] >> 16) & 0x3F) << 28 | ((g_frame[ctxt] >> 24) & 0x3F) << 34;
++		return k * 0x9E3779B97F4A7C15ull;
++	}
++
++	void add_vertex(Frame& f, u32 offset, u8 format, u16 x, u16 y, u32 z)
++	{
++		if (g_need_group || f.groups.empty())
++		{
++			Group g;
++			g.key = group_key(g_group_path);
++			g.first = static_cast<u32>(f.verts.size());
++			const u64 test = g_test[(g_prim >> 9) & 1];
++			g.depth = ((test >> 16) & 1) && ((test >> 17) & 3) >= 2;
++			g.fbp = static_cast<u32>(g_frame[(g_prim >> 9) & 1] & 0x1FF);
++			if ((g_prim >> 4) & 1)
++				g.tex_page = static_cast<s32>((g_tex0[(g_prim >> 9) & 1] & 0x3FFF) / 32);
++			f.groups.push_back(g);
++			g_need_group = false;
++		}
++		const bool tme = (g_prim >> 4) & 1;
++		const bool fst = (g_prim >> 8) & 1;
++		const u64 key = !tme ? g_rgba : (fst ? g_uv : g_st);
++		f.verts.push_back({offset, format, x, y, z, key});
++		f.groups.back().count++;
++		f.targets[static_cast<u32>(g_frame[(g_prim >> 9) & 1] & 0x1FF)]++;
++	}
++
++	// a register written in register form (REGLIST, A+D), the 64-bit word at data
++	void reg_write(Frame& f, u32 address, u64 v, u32 offset)
++	{
++		switch (address)
++		{
++			case 0x00: g_prim = v & 0x7FF; g_need_group = true; break;
++			case 0x01: g_rgba = v & 0xFFFFFFFFull; break;
++			case 0x02: g_st = v; break;
++			case 0x03: g_uv = v & 0x3FFF3FFFull; break;
++			case 0x04: case 0x0C: add_vertex(f, offset, kRegXyzf, static_cast<u16>(v), static_cast<u16>(v >> 16), static_cast<u32>((v >> 32) & 0xFFFFFF)); break;
++			case 0x05: case 0x0D: add_vertex(f, offset, kRegXyz, static_cast<u16>(v), static_cast<u16>(v >> 16), static_cast<u32>(v >> 32)); break;
++			case 0x06: case 0x07:
++			{
++				const int c = address - 0x06;
++				if ((g_tex0[c] & 0x3FFFFFFFFull) != (v & 0x3FFFFFFFFull) && static_cast<u64>(c) == ((g_prim >> 9) & 1))
++					g_need_group = true;
++				g_tex0[c] = v;
++				break;
++			}
++			case 0x47: case 0x48:
++			{
++				const int c = address - 0x47;
++				if (((g_test[c] ^ v) >> 16) & 7)
++					g_need_group = true;
++				g_test[c] = v;
++				break;
++			}
++			case 0x4C: case 0x4D:
++			{
++				const int c = address - 0x4C;
++				if (g_frame[c] != v)
++					g_need_group = true;
++				g_frame[c] = v;
++				break;
++			}
++			default: break;
++		}
++	}
++
++	// a transfer's quadwords, as the GS reads them (GIF tags, PACKED, REGLIST, IMAGE), noting each vertex and where it lies
++	void parse(Frame& f, int path, size_t first_qword, u32 qwc)
++	{
++		PathParse& s = g_parse[path & 3];
++		for (u32 i = 0; i < qwc; i++)
++		{
++			const size_t at = first_qword + i;
++			const u64 lo = f.data[at].half[0], hi = f.data[at].half[1];
++			const u32 offset = static_cast<u32>(at * 16);
++			if (s.nloop == 0)
++			{
++				s.nloop = static_cast<u32>(lo & 0x7FFF);
++				s.flg = static_cast<u8>((lo >> 58) & 3);
++				s.nreg = static_cast<u32>((lo >> 60) & 0xF);
++				if (s.nreg == 0)
++					s.nreg = 16;
++				for (int r = 0; r < 16; r++)
++					s.regs[r] = static_cast<u8>((hi >> (4 * r)) & 0xF);
++				s.reg = 0;
++				if (((lo >> 46) & 1) && s.flg == 0)
++					g_prim = (lo >> 47) & 0x7FF;
++				g_need_group = true;
++				g_group_path = path;
++				continue;
++			}
++			if (s.flg == 0)
++			{
++				switch (s.regs[s.reg])
++				{
++					case 0x0: g_prim = lo & 0x7FF; g_need_group = true; break;
++					case 0x1: g_rgba = (lo & 0xFF) | ((lo >> 24) & 0xFF00) | ((hi & 0xFF) << 16) | (((hi >> 32) & 0xFF) << 24); break;
++					case 0x2: g_st = lo; break;
++					case 0x3: g_uv = (lo & 0x3FFF) | (((lo >> 32) & 0x3FFF) << 16); break;
++					case 0x4: case 0xC:
++						add_vertex(f, offset, kPackedXyzf, static_cast<u16>(lo), static_cast<u16>(lo >> 32), static_cast<u32>((hi >> 4) & 0xFFFFFF));
++						break;
++					case 0x5: case 0xD:
++						add_vertex(f, offset, kPackedXyz, static_cast<u16>(lo), static_cast<u16>(lo >> 32), static_cast<u32>(hi));
++						break;
++					case 0x6: reg_write(f, 0x06, lo, offset); break;
++					case 0x7: reg_write(f, 0x07, lo, offset); break;
++					case 0xE: reg_write(f, static_cast<u32>(hi & 0xFF), lo, offset); break;
++					default: break;
++				}
++				if (++s.reg == s.nreg)
++				{
++					s.reg = 0;
++					s.nloop--;
++				}
++			}
++			else if (s.flg == 1)
++			{
++				for (int half = 0; half < 2 && s.nloop; half++)
++				{
++					const u8 r = s.regs[s.reg];
++					if (r <= 0xD && r != 0xE)
++						reg_write(f, r, half ? hi : lo, offset + 8 * half);
++					if (++s.reg == s.nreg)
++					{
++						s.reg = 0;
++						s.nloop--;
++					}
++				}
++			}
++			else
++				s.nloop--;
++		}
++	}
++
++	bool paths_idle()
++	{
++		for (const PathParse& p : g_parse)
++			if (p.nloop)
++				return false;
++		return true;
++	}
++
++	void finish_groups(Frame& f)
++	{
++		for (Group& g : f.groups)
++		{
++			if (!g.count)
++				continue;
++			s32 x0 = INT32_MAX, y0 = INT32_MAX, x1 = INT32_MIN, y1 = INT32_MIN;
++			for (u32 i = g.first; i < g.first + g.count; i++)
++			{
++				x0 = std::min<s32>(x0, f.verts[i].x);
++				x1 = std::max<s32>(x1, f.verts[i].x);
++				y0 = std::min<s32>(y0, f.verts[i].y);
++				y1 = std::max<s32>(y1, f.verts[i].y);
++			}
++			g.cx = (x0 + x1) / 2;
++			g.cy = (y0 + y1) / 2;
++			g.span = std::max(x1 - x0, y1 - y0);
++			g.flat = true;
++			for (u32 i = g.first + 1; i < g.first + g.count && g.flat; i++)
++				g.flat = f.verts[i].z == f.verts[g.first].z;
++		}
++	}
++
++	// The game's camera of a picture (its scene event: view, projection and screen matrices, points as rows, p' = p M; then the sun, the
++	// water, the lamps and the player's matrix), as the vertices need it: a GS position (pixels, Z) to the world and back.
++	struct Camera
++	{
++		bool ok = false;
++		double view[16], inv[16];
++		double fx, fy, cx, cy, ka, kb, pz;  // pixel = ndc * f + c; Z = ka + kb / z; ndc = x * pz / z
++		double ox, oy;
++		bool player = false;
++		double pl[16], plinv[16];            // the player's matrix (local to world) and its inverse
++	};
++
++	bool invert(const double* m, double* out)
++	{
++		double inv[16];
++		inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
++		inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
++		inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
++		inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
++		inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
++		inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
++		inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
++		inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
++		inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
++		inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
++		inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
++		inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
++		inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
++		inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
++		inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
++		inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
++		const double det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
++		if (!(std::fabs(det) > 1.0e-12))
++			return false;
++		for (int i = 0; i < 16; i++)
++			out[i] = inv[i] / det;
++		return true;
++	}
++
++	void row_times(const double* p, const double* m, double* out)
++	{
++		for (int c = 0; c < 4; c++)
++			out[c] = p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + p[3] * m[12 + c];
++	}
++
++	Camera camera_of(const Frame& f)
++	{
++		Camera c;
++		// the last camera the picture carries
++		const Event* last = nullptr;
++		for (const Event& e : f.events)
++			if (e.kind == 2 && e.count >= 52)
++				last = &e;
++		if (!last)
++			return c;
++		const float* d = f.scene.data() + last->offset;
++		const float* pr = d + 16;
++		const float* sc = d + 32;
++		const double w = pr[11];
++		if (!(std::fabs(w) > 1.0e-6) || !(std::fabs(sc[0]) > 1.0e-3) || !(std::fabs(sc[5]) > 1.0e-3) || !(std::fabs(pr[0]) > 1.0e-6) || !(std::fabs(pr[5]) > 1.0e-6))
++			return c;
++		for (int i = 0; i < 16; i++)
++			c.view[i] = d[i];
++		if (!invert(c.view, c.inv))
++			return c;
++		c.fx = sc[0];
++		c.fy = sc[5];
++		c.cx = sc[12];
++		c.cy = sc[13];
++		c.ka = static_cast<double>(sc[10]) * pr[10] / w + sc[14];
++		c.kb = static_cast<double>(sc[10]) * pr[14] / w;
++		c.ox = pr[0] / w;
++		c.oy = pr[5] / w;
++		c.pz = 1.0;
++		if (!(std::fabs(c.kb) > 0.0))
++			return c;
++		c.ok = true;
++		if (last->count >= 61)
++		{
++			const u32 lamps = std::min<u32>(static_cast<u32>(std::max(d[52], 0.0f)), std::min<u32>(8, (last->count - 61) / 8));
++			const u32 after = 61 + lamps * 8;
++			if (last->count >= after + 16)
++			{
++				for (int i = 0; i < 16; i++)
++					c.pl[i] = d[after + i];
++				c.player = invert(c.pl, c.plinv);
++			}
++		}
++		return c;
++	}
++
++	// a GS vertex (pixels in sixteenths, Z) to the world by one camera; false when it is not in front of it
++	bool to_world(const Camera& c, double x16, double y16, double zgs, double* world)
++	{
++		// a Z at the very front or back is no distance (the HUD and the full-screen passes are drawn there with a depth test)
++		if (zgs >= 4278190080.0 || zgs <= 0.0)
++			return false;
++		const double dz = zgs - c.ka;
++		if (!(std::fabs(dz) > 1.0e-9))
++			return false;
++		const double z = c.kb / dz;
++		if (!(z > 1.0 && z < 1.0e6))
++			return false;
++		const double nx = (x16 / 16.0 - c.cx) / c.fx, ny = (y16 / 16.0 - c.cy) / c.fy;
++		const double pv[4] = {nx * z / c.ox, ny * z / c.oy, z, 1.0};
++		row_times(pv, c.inv, world);
++		return true;
++	}
++
++	// a world point to a GS vertex by one camera
++	bool to_gs(const Camera& c, const double* world, double& x16, double& y16, double& zgs)
++	{
++		double pv[4];
++		row_times(world, c.view, pv);
++		if (!(pv[2] > 0.01))
++			return false;
++		x16 = ((pv[0] * c.ox / pv[2]) * c.fx + c.cx) * 16.0;
++		y16 = ((pv[1] * c.oy / pv[2]) * c.fy + c.cy) * 16.0;
++		zgs = c.ka + c.kb / pv[2];
++		return true;
++	}
++
++	// the held picture against the one before: where each vertex was. The 3D follows the camera (each vertex taken to the world by this
++	// picture's camera and back to the screen by the last one's: right for everything that stands still), the player's sub its own
++	// matrix, and a shape found the same in both pictures (same kind, same vertices) that moved otherwise its own match; the 2D stays
++	// unless it is found the same.
++	Camera g_cam_prev_seen;
++
++	void match()
++	{
++		const Frame& a = g_prev_store;
++		const Frame& b = g_held;
++		g_fx.assign(b.verts.size(), INT32_MIN);
++		g_fy.assign(b.verts.size(), 0);
++		g_fz.assign(b.verts.size(), 0);
++		const Camera now = camera_of(b), before = camera_of(a);
++		// the picture's own buffer (most vertices go there): only what is drawn into it is seen by the game's camera; a picture drawn
++		// elsewhere first (a reflection, a texture) has a camera of its own
++		u32 main_fbp = 0, most = 0;
++		for (const auto& [fbp, n] : b.targets)
++			if (n > most)
++			{
++				most = n;
++				main_fbp = fbp;
++			}
++		const bool cameras = now.ok && before.ok;
++		const bool players = cameras && now.player && before.player;
++		// the near plane's Z: the nearest the 3D picture has. The clipper cuts shapes there (the seabed, the surface, a wall passing the
++		// camera), and those corners stay at that depth from picture to picture instead of moving with the world; the game draws nothing
++		// else between there and about 40 units, so whatever is within a fifth of that distance is the clipper's
++		u32 near_z = 0;
++		if (cameras)
++		{
++			u32 top = 0;
++			for (const Group& g : b.groups)
++			{
++				if (!g.depth || g.fbp != main_fbp)
++					continue;
++				for (u32 i = 0; i < g.count; i++)
++				{
++					const u32 z = b.verts[g.first + i].z;
++					if (z < 0xFF000000u && z > top)
++						top = z;
++				}
++			}
++			if (top > 0 && static_cast<double>(top) > now.ka)
++			{
++				const double d = now.kb / (static_cast<double>(top) - now.ka);
++				near_z = static_cast<u32>(std::clamp(now.ka + now.kb / (d * 1.2), 0.0, 4294967295.0));
++			}
++		}
++		std::unordered_map<u64, std::vector<u32>> by_key;
++		for (u32 i = 0; i < a.groups.size(); i++)
++			if (a.groups[i].count)
++				by_key[a.groups[i].key].push_back(i);
++		std::unordered_map<u64, size_t> next;
++		std::vector<bool> used(a.groups.size(), false);
++		constexpr double kFar = 160.0 * 16.0;
++		u64 matched = 0, by_camera = 0, by_player = 0, by_shape = 0;
++		std::vector<double> cam_x, cam_y, cam_z;
++		for (const Group& g : b.groups)
++		{
++			if (!g.count)
++				continue;
++			// the same shape in the picture before, when there is one: the same kind, the same number of vertices with the same keys
++			const Group* same = nullptr;
++			if (auto it = by_key.find(g.key); it != by_key.end())
++			{
++				std::vector<u32>& list = it->second;
++				size_t& from = next[g.key];
++				while (from < list.size() && used[list[from]])
++					from++;
++				int best = -1;
++				s64 best_d = INT64_MAX;
++				for (size_t c = from; c < list.size() && c < from + 6; c++)
++				{
++					const Group& p = a.groups[list[c]];
++					if (used[list[c]] || p.count != g.count)
++						continue;
++					bool keys = true;
++					for (u32 i = 0; keys && i < g.count; i++)
++						keys = a.verts[p.first + i].key == b.verts[g.first + i].key;
++					if (!keys)
++						continue;
++					const s64 d = std::abs(p.cx - g.cx) + std::abs(p.cy - g.cy);
++					if (d < best_d)
++					{
++						best_d = d;
++						best = static_cast<int>(c);
++					}
++				}
++				if (best >= 0 && best_d < static_cast<s64>(kFar))
++				{
++					used[list[best]] = true;
++					same = &a.groups[list[best]];
++				}
++			}
++			// a pass reading a picture drawn in this frame (the game's own full-screen copies and wobble) is 2D whatever its depth says
++			const bool reads_picture = g.tex_page >= 0 && b.targets.count(static_cast<u32>(g.tex_page)) != 0;
++			const bool three_d = cameras && (g.depth || !g.flat) && g.fbp == main_fbp && !reads_picture;
++			// the camera's (or, for the player's sub, its own) idea of where each vertex was
++			bool camera_ok = false, player_group = false;
++			if (three_d)
++			{
++				cam_x.assign(g.count, 0.0);
++				cam_y.assign(g.count, 0.0);
++				cam_z.assign(g.count, 0.0);
++				camera_ok = true;
++				double world[4];
++				// the player's sub: every vertex within 45 units of the player in this picture's world
++				if (players)
++				{
++					player_group = true;
++					for (u32 i = 0; i < g.count && player_group; i++)
++					{
++						const Vertex& v = b.verts[g.first + i];
++						if (!to_world(now, v.x, v.y, v.z, world))
++						{
++							player_group = false;
++							break;
++						}
++						const double dx = world[0] - now.pl[12], dy = world[1] - now.pl[13], dz = world[2] - now.pl[14];
++						player_group = dx * dx + dy * dy + dz * dz < 45.0 * 45.0;
++					}
++				}
++				for (u32 i = 0; i < g.count && camera_ok; i++)
++				{
++					const Vertex& v = b.verts[g.first + i];
++					// a corner the clipper made (on the near plane, or far off the screen) stays where it is
++					const double nx = (v.x / 16.0 - now.cx) / now.fx, ny = (v.y / 16.0 - now.cy) / now.fy;
++					if ((near_z > 0 && v.z >= near_z && v.z < 0xFF000000u) || std::fabs(nx) > 2.5 || std::fabs(ny) > 2.5)
++					{
++						cam_x[i] = v.x;
++						cam_y[i] = v.y;
++						cam_z[i] = v.z;
++						continue;
++					}
++					if (!to_world(now, v.x, v.y, v.z, world))
++					{
++						camera_ok = false;
++						break;
++					}
++					if (player_group)
++					{
++						double local[4], was[4];
++						row_times(world, now.plinv, local);
++						row_times(local, before.pl, was);
++						std::memcpy(world, was, sizeof(was));
++					}
++					if (!to_gs(before, world, cam_x[i], cam_y[i], cam_z[i]))
++						camera_ok = false;
++				}
++			}
++			// a shape found the same that moved otherwise than the camera says moves by itself (an enemy, a shot): its match wins
++			bool use_same = same != nullptr && !camera_ok;
++			if (same && camera_ok && !player_group)
++			{
++				double off = 0.0;
++				for (u32 i = 0; i < g.count; i++)
++					off += std::fabs(cam_x[i] - a.verts[same->first + i].x) + std::fabs(cam_y[i] - a.verts[same->first + i].y);
++				use_same = off / g.count > 1.5 * 16.0;
++			}
++			for (u32 i = 0; i < g.count; i++)
++			{
++				const Vertex& v = b.verts[g.first + i];
++				double fx, fy, fz;
++				if (use_same)
++				{
++					const Vertex& w = a.verts[same->first + i];
++					fx = w.x;
++					fy = w.y;
++					fz = w.z;
++				}
++				else if (camera_ok)
++				{
++					fx = cam_x[i];
++					fy = cam_y[i];
++					fz = cam_z[i];
++				}
++				else
++					continue;
++				if (std::fabs(fx - v.x) > kFar || std::fabs(fy - v.y) > kFar)
++					continue;
++				g_fx[g.first + i] = static_cast<s32>(std::lround(fx));
++				g_fy[g.first + i] = static_cast<s32>(std::lround(fy));
++				g_fz[g.first + i] = static_cast<u32>(std::clamp(fz, 0.0, 4294967295.0));
++				matched++;
++			}
++			if (use_same)
++				by_shape += g.count;
++			else if (player_group && camera_ok)
++				by_player += g.count;
++			else if (camera_ok)
++				by_camera += g.count;
++		}
++		g_log_matched += matched;
++		g_log_verts += b.verts.size();
++		static const bool trace = [] { const char* t = std::getenv("PS2_SMOOTH_LOG"); return t && std::strcmp(t, "2") == 0; }();
++		if (trace)
++			std::fprintf(stderr, "[smooth] %llu of %zu vertices placed: %llu by the camera, %llu as the player's, %llu by their shape's match (cameras %d %d, player %d %d)\n",
++				static_cast<unsigned long long>(matched), b.verts.size(), static_cast<unsigned long long>(by_camera), static_cast<unsigned long long>(by_player),
++				static_cast<unsigned long long>(by_shape), now.ok ? 1 : 0, before.ok ? 1 : 0, now.player ? 1 : 0, before.player ? 1 : 0);
++		g_scene_from = a.scene;
++	}
++
++	void write_vertex(std::vector<Quad>& data, const Vertex& v, u16 x, u16 y, u32 z)
++	{
++		u8* p = reinterpret_cast<u8*>(data.data()) + v.offset;
++		u64 lo, hi;
++		switch (v.format)
++		{
++			case kPackedXyz:
++				std::memcpy(&lo, p, 8);
++				std::memcpy(&hi, p + 8, 8);
++				lo = (lo & ~0x0000FFFF0000FFFFull) | x | (static_cast<u64>(y) << 32);
++				hi = (hi & ~0xFFFFFFFFull) | z;
++				std::memcpy(p, &lo, 8);
++				std::memcpy(p + 8, &hi, 8);
++				break;
++			case kPackedXyzf:
++				std::memcpy(&lo, p, 8);
++				std::memcpy(&hi, p + 8, 8);
++				lo = (lo & ~0x0000FFFF0000FFFFull) | x | (static_cast<u64>(y) << 32);
++				hi = (hi & ~(0xFFFFFFull << 4)) | (static_cast<u64>(z & 0xFFFFFF) << 4);
++				std::memcpy(p, &lo, 8);
++				std::memcpy(p + 8, &hi, 8);
++				break;
++			case kRegXyz:
++				lo = x | (static_cast<u64>(y) << 16) | (static_cast<u64>(z) << 32);
++				std::memcpy(p, &lo, 8);
++				break;
++			case kRegXyzf:
++				std::memcpy(&lo, p, 8);
++				lo = (lo & 0xFF00000000000000ull) | x | (static_cast<u64>(y) << 16) | (static_cast<u64>(z & 0xFFFFFF) << 32);
++				std::memcpy(p, &lo, 8);
++				break;
++		}
++	}
++
++	void apply_transfer(int path, const std::uint8_t* data, std::uint32_t qwc);
++	void apply_end_packet(int path);
++
++	// draws a frame's stream: as it is (t = 1) or with its vertices at t of the way from where they were
++	void replay(const Frame& f, float t)
++	{
++		const std::vector<Quad>* data = &f.data;
++		if (t < 1.0f && &f == &g_held)
++		{
++			for (size_t i = 0; i < f.verts.size(); i++)
++			{
++				if (g_fx[i] == INT32_MIN)
++					continue;
++				const Vertex& v = f.verts[i];
++				const float x = static_cast<float>(g_fx[i]) + (static_cast<float>(v.x) - static_cast<float>(g_fx[i])) * t;
++				const float y = static_cast<float>(g_fy[i]) + (static_cast<float>(v.y) - static_cast<float>(g_fy[i])) * t;
++				const double z = static_cast<double>(g_fz[i]) + (static_cast<double>(v.z) - static_cast<double>(g_fz[i])) * t;
++				write_vertex(g_work, v, static_cast<u16>(std::clamp(std::lround(x), 0L, 65535L)), static_cast<u16>(std::clamp(std::lround(y), 0L, 65535L)),
++					static_cast<u32>(std::clamp(std::llround(z), 0LL, 4294967295LL)));
++			}
++			data = &g_work;
++		}
++		std::vector<float> scene;
++		for (const Event& e : f.events)
++		{
++			switch (e.kind)
++			{
++				case 0: apply_transfer(e.path, reinterpret_cast<const std::uint8_t*>(data->data() + e.offset), e.count); break;
++				case 1: apply_end_packet(e.path); break;
++				case 2:
++				{
++					scene.assign(f.scene.begin() + e.offset, f.scene.begin() + e.offset + e.count);
++					if (t < 1.0f && g_scene_from.size() == f.scene.size())
++						for (u32 i = 0; i < e.count; i++)
++							scene[i] = g_scene_from[e.offset + i] + (scene[i] - g_scene_from[e.offset + i]) * t;
++					GSSetSceneInfo(scene.data(), e.count);
++					break;
++				}
++			}
++		}
++	}
++
++	u32 shown_fbp(const PrivRegs& r)
++	{
++		return static_cast<u32>(((r.pmode & 2) ? r.dispfb2 : r.dispfb1) & 0x1FF);
++	}
++
++	PrivRegs regs_to_show(const PrivRegs& r)
++	{
++		PrivRegs out = r;
++		if (g_show >= 0)
++		{
++			if (out.pmode & 1)
++				out.dispfb1 = (out.dispfb1 & ~0x1FFull) | static_cast<u64>(g_show);
++			if (out.pmode & 2)
++				out.dispfb2 = (out.dispfb2 & ~0x1FFull) | static_cast<u64>(g_show);
++		}
++		return out;
++	}
++
++	void present(double clock)
++	{
++		GSSetSmoothClock(true, clock);
++		vsync_now(regs_to_show(g_regs));
++	}
++
++	void keep_as_previous(Frame& f)
++	{
++		if (!f.clean)
++		{
++			g_have_prev = false;
++			return;
++		}
++		std::swap(g_prev_store, f);
++		g_have_prev = true;
++	}
++
++	// draws what is due of the held picture's schedule; with max_wait_ms, waits for a drawing due within that time first
++	int pump(int max_wait_ms);
++
++	void precise_wait(std::chrono::steady_clock::time_point until)
++	{
++		using clock = std::chrono::steady_clock;
++#ifdef _WIN32
++		static HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
++		const auto left = until - clock::now();
++		if (timer && left > std::chrono::microseconds(600))
++		{
++			LARGE_INTEGER due;
++			due.QuadPart = -static_cast<LONGLONG>(std::chrono::duration_cast<std::chrono::nanoseconds>(left - std::chrono::microseconds(400)).count() / 100);
++			if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
++				WaitForSingleObject(timer, 50);
++		}
++#else
++		if (until - clock::now() > std::chrono::microseconds(600))
++			std::this_thread::sleep_until(until - std::chrono::microseconds(400));
++#endif
++		while (clock::now() < until)
++			std::this_thread::yield();
++	}
++
++	// everything held drawn as it is now (a download, a saved state, a reset needs the GS as the game left it)
++	void flush()
++	{
++		if (!on())
++			return;
++		if (g_running)
++		{
++			if (!g_real_done)
++				replay(g_held, 1.0f);
++			g_running = false;
++			keep_as_previous(g_held);
++		}
++		if (!g_pending.empty())
++		{
++			replay(g_pending, 1.0f);
++			finish_groups(g_pending);
++			g_pending.clean = g_pending.clean && paths_idle();
++			keep_as_previous(g_pending);
++			g_pending.clear();
++		}
++		GSSetSmoothClock(false, 0.0);
++		g_show = -1;
++	}
++
++	void record_transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
++	{
++		Frame& f = g_pending;
++		if (!f.drawing() && !paths_idle())
++			f.clean = false;
++		if (f.data.size() < f.qwords + qwc)
++			f.data.resize(std::max<size_t>(f.qwords + qwc, f.data.size() * 2));
++		std::memcpy(f.data.data() + f.qwords, data, static_cast<size_t>(qwc) * 16);
++		f.events.push_back({0, static_cast<u8>(path), static_cast<u32>(f.qwords), qwc});
++		parse(f, path, f.qwords, qwc);
++		f.qwords += qwc;
++	}
++
++	void record_end_packet(int path)
++	{
++		g_pending.events.push_back({1, static_cast<u8>(path), 0, 0});
++		g_parse[path & 3].nloop = 0;
++	}
++
++	void record_scene(const float* data, std::uint32_t count)
++	{
++		Frame& f = g_pending;
++		f.events.push_back({2, 0, static_cast<u32>(f.scene.size()), count});
++		f.scene.insert(f.scene.end(), data, data + count);
++	}
++
++	void log_now()
++	{
++		static const bool log = [] { const char* t = std::getenv("PS2_SMOOTH_LOG"); return t && *t && std::strcmp(t, "0"); }();
++		const auto now = std::chrono::steady_clock::now();
++		if (!log)
++			return;
++		if (g_log_at.time_since_epoch().count() == 0)
++			g_log_at = now;
++		const double s = std::chrono::duration<double>(now - g_log_at).count();
++		if (s < 10.0)
++			return;
++		std::fprintf(stderr, "[smooth] %.0f pictures a second (%llu of the game's, %.1f drawings each on average), %.0f %% of the vertices matched, "
++			"%llu drawings late and left out, %.2f ms a drawing\n", static_cast<double>(g_log_presents) / s, static_cast<unsigned long long>(g_log_ticks),
++			g_log_ticks ? static_cast<double>(g_log_k) / static_cast<double>(g_log_ticks) : 0.0,
++			g_log_verts ? 100.0 * static_cast<double>(g_log_matched) / static_cast<double>(g_log_verts) : 0.0, static_cast<unsigned long long>(g_log_late), g_cost_ms);
++		g_log_presents = g_log_ticks = g_log_matched = g_log_verts = g_log_late = g_log_k = 0;
++		g_log_at = now;
++	}
++
++	// what a picture took to draw and show (in the schedules and without): a running average
++	void note_cost(double ms)
++	{
++		if (ms > 0.0 && ms < 1000.0)
++			g_cost_ms = g_cost_ms <= 0.0 ? ms : g_cost_ms + (ms - g_cost_ms) * 0.1;
++	}
++
++	// a vertical blank of the console
++	void vblank(const PrivRegs& regs)
++	{
++		const auto now = std::chrono::steady_clock::now();
++		g_vsyncs++;
++		if (g_last_vsync.time_since_epoch().count() != 0)
++		{
++			const double ms = std::chrono::duration<double, std::milli>(now - g_last_vsync).count();
++			if (ms > 5.0 && ms < 40.0)
++				g_vsync_ms += (ms - g_vsync_ms) * 0.05;
++		}
++		g_last_vsync = now;
++		g_regs = regs;
++		if (const u32 d = shown_fbp(regs); d != g_disp_now)
++		{
++			g_disp_other = g_disp_now;
++			g_disp_now = d;
++		}
++		log_now();
++		if (!g_pending.drawing())
++		{
++			// the game's picture stays: during a schedule its drawings come by the clock; else the picture again, as without smoothing
++			// (from the buffer the last drawings were shown from)
++			if (!g_running)
++			{
++				GSSetSmoothClock(false, 0.0);
++				vsync_now(regs_to_show(regs));
++			}
++			return;
++		}
++		const u64 gap = g_vsyncs - g_last_content;
++		const bool thirty = gap == 2 && g_last_gap == 2;
++		g_last_gap = gap;
++		g_last_content = g_vsyncs;
++		if (g_running)
++		{
++			// a new picture before the last one's schedule ended: it is drawn as it is first
++			if (!g_real_done)
++				replay(g_held, 1.0f);
++			g_running = false;
++			keep_as_previous(g_held);
++		}
++		finish_groups(g_pending);
++		const bool clean = g_pending.clean && paths_idle();
++		g_pending.clean = clean;
++		static const bool trace = [] { const char* t = std::getenv("PS2_SMOOTH_LOG"); return t && std::strcmp(t, "2") == 0; }();
++		if (trace)
++			std::fprintf(stderr, "[smooth] vblank %llu: a picture, gap %llu (before %llu), clean %d (paths idle %d), previous %d, %zu vertices in %zu shapes, %zu events\n",
++				static_cast<unsigned long long>(g_vsyncs), static_cast<unsigned long long>(gap), static_cast<unsigned long long>(g_last_gap), g_pending.clean ? 1 : 0,
++				paths_idle() ? 1 : 0, g_have_prev ? 1 : 0, g_pending.verts.size(), g_pending.groups.size(), g_pending.events.size());
++		if (trace)
++		{
++			std::fprintf(stderr, "[smooth]   pmode %llx dispfb1 %llx dispfb2 %llx; drawn into:", static_cast<unsigned long long>(regs.pmode),
++				static_cast<unsigned long long>(regs.dispfb1), static_cast<unsigned long long>(regs.dispfb2));
++			for (const auto& [fbp, n] : g_pending.targets)
++				std::fprintf(stderr, " %x (%u)", fbp, n);
++			std::fprintf(stderr, "\n");
++		}
++		if (trace && g_pending.events.size() < 4)
++			for (const Event& e : g_pending.events)
++				std::fprintf(stderr, "[smooth]   event kind %d path %d count %u\n", e.kind, e.path, e.count);
++		// the buffer the picture goes into (the one most of its vertices are drawn into): shown now if it is the one the TV shows or the other
++		// of the two the game takes by turns
++		int target = -1;
++		u32 most = 0;
++		for (const auto& [fbp, n] : g_pending.targets)
++			if (n > most)
++			{
++				most = n;
++				target = static_cast<int>(fbp);
++			}
++		const bool showable = target >= 0 && (static_cast<u32>(target) == g_disp_now || static_cast<u32>(target) == g_disp_other);
++		// how many drawings over the game's two refreshes: as many as asked for, as many as the card has time for (a picture's cost,
++		// averaged over the pictures drawn so far, with some time to spare); fewer than two: none in between
++		const double tick_ms = 2.0 * g_vsync_ms;
++		int k = static_cast<int>(std::lround(g_target * tick_ms / 1000.0));
++		static const bool all_at_once = std::getenv("PS2_SMOOTH_DUMP") != nullptr;
++		if (g_cost_ms > 0.0 && !all_at_once)
++			k = std::min(k, static_cast<int>(tick_ms * 0.85 / g_cost_ms));
++		if (!thirty || !g_have_prev || !clean || !showable || k < 2)
++		{
++			GSSetSmoothClock(false, 0.0);
++			g_show = -1;
++			const auto before = std::chrono::steady_clock::now();
++			replay(g_pending, 1.0f);
++			vsync_now(regs);
++			note_cost(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count());
++			keep_as_previous(g_pending);
++			g_pending.clear();
++			return;
++		}
++		// a schedule: k drawings over the game's two refreshes, the last one as it is
++		g_show = target == static_cast<int>(g_disp_now) ? -1 : target;
++		std::swap(g_held, g_pending);
++		g_pending.clear();
++		match();
++		g_work.assign(g_held.data.begin(), g_held.data.begin() + static_cast<std::ptrdiff_t>(g_held.qwords));
++		g_k = std::clamp(k, 2, 10);
++		g_next = 0;
++		g_start = now;
++		g_step_ms = all_at_once ? 0.0 : tick_ms / g_k;
++		g_real_done = false;
++		g_running = true;
++		g_log_ticks++;
++		g_log_k += static_cast<u64>(g_k);
++		pump(0);
++	}
++
++	// one drawing of the schedule, the next (t of the way; the last one the picture as it is)
++	void draw_next()
++	{
++		using clock = std::chrono::steady_clock;
++		const bool last = g_next == g_k - 1;
++		const float t = static_cast<float>(g_next + 1) / static_cast<float>(g_k);
++		const auto before = clock::now();
++		replay(g_held, last ? 1.0f : t);
++		present(static_cast<double>(g_last_content) + 2.0 * t);
++		note_cost(std::chrono::duration<double, std::milli>(clock::now() - before).count());
++		g_log_presents++;
++		dump_picture(g_last_content, g_next, g_k);
++		if (last)
++		{
++			g_real_done = true;
++			g_running = false;
++			keep_as_previous(g_held);
++			GSSetSmoothClock(false, 0.0);
++		}
++		else
++			g_next++;
++	}
++
++	// draws what is due now; then, if the next drawing is due within max_wait_ms, waits for it and draws it. The ms to the next
++	// drawing after that (0: due now), or -1 when the schedule is over.
++	int pump(int max_wait_ms)
++	{
++		using clock = std::chrono::steady_clock;
++		bool waited = false;
++		while (g_running)
++		{
++			const auto due = g_start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(g_step_ms * g_next));
++			const auto now = clock::now();
++			if (now < due)
++			{
++				const double wait = std::chrono::duration<double, std::milli>(due - now).count();
++				if (waited || wait > max_wait_ms)
++					return std::max(0, static_cast<int>(wait));
++				precise_wait(due);
++				waited = true;
++			}
++			else if (g_next < g_k - 1 && g_step_ms > 0.0 && std::chrono::duration<double, std::milli>(now - due).count() > g_step_ms)
++			{
++				// late by more than a step: this drawing is left out (the last one, the picture as it is, never)
++				g_log_late++;
++				g_next++;
++				continue;
++			}
++			draw_next();
++		}
++		return -1;
++	}
++} // namespace smooth
++
++
++void smooth::apply_transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
++{
++	switch (path)
++	{
++		case 2: g_gs_renderer->Transfer<1>(data, qwc); break;
++		case 3: g_gs_renderer->Transfer<2>(data, qwc); break;
++		default: g_gs_renderer->Transfer<3>(data, qwc); break;
++	}
++}
++
++void smooth::apply_end_packet(int path)
++{
++	g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
++}
++
++// PS2_SMOOTH_DUMP=<folder>, for tests: every drawing of a schedule as a picture file, and the drawings come at once instead of by the clock
++void dump_picture(u64 vsync, int index, int count)
++{
++	static const char* folder = std::getenv("PS2_SMOOTH_DUMP");
++	if (!folder || !*folder)
++		return;
++	std::vector<std::uint32_t> rgba;
++	std::uint32_t w = 0, h = 0;
++	if (!picture_now(rgba, w, h))
++		return;
++	char name[512];
++	std::snprintf(name, sizeof(name), "%s/s_%06llu_%d_of_%d.ppm", folder, static_cast<unsigned long long>(vsync), index + 1, count);
++	if (std::FILE* f = std::fopen(name, "wb"))
++	{
++		std::fprintf(f, "P6\n%u %u\n255\n", w, h);
++		std::vector<u8> row(static_cast<size_t>(w) * 3);
++		for (u32 y = 0; y < h; y++)
++		{
++			for (u32 x = 0; x < w; x++)
++			{
++				const u32 c = rgba[static_cast<size_t>(y) * w + x];
++				row[x * 3] = static_cast<u8>(c);
++				row[x * 3 + 1] = static_cast<u8>(c >> 8);
++				row[x * 3 + 2] = static_cast<u8>(c >> 16);
++			}
++			std::fwrite(row.data(), 1, row.size(), f);
++		}
++		std::fclose(f);
++	}
++}
++
+ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+ {
+ 	if (dead())
+ 		return;
++	if (smooth::on())
++	{
++		smooth::record_transfer(path, data, qwc);
++		return;
++	}
+ 	if (Guard::on()) [[unlikely]]
+ 		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
+ 	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
+@@ -626,7 +1696,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+ 
+ void end_packet(int path)
+ {
+-	if (!dead())
++	if (dead())
++		return;
++	if (smooth::on())
++		smooth::record_end_packet(path);
++	else
+ 		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
+ }
+ 
+@@ -635,6 +1709,7 @@ void gif_reset()
+ {
+ 	if (dead())
+ 		return;
++	smooth::flush();
+ 	for (GIFPath& path : g_gs_renderer->m_path)
+ 		path = {};
+ }
+@@ -643,6 +1718,7 @@ void reset(bool power_on)
+ {
+ 	if (dead())
+ 		return;
++	smooth::flush();
+ 	GSreset(power_on);
+ 	if (power_on)
+ 		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
+@@ -652,6 +1728,14 @@ void vsync(const PrivRegs& regs)
+ {
+ 	if (dead())
+ 		return;
++	if (smooth::on())
++		smooth::vblank(regs);
++	else
++		vsync_now(regs);
++}
++
++void vsync_now(const PrivRegs& regs)
++{
+ 	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
+ 	const std::uint64_t* from = &regs.pmode;
+ 	for (int i = 0; i < 15; i++)
+@@ -660,6 +1744,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -6768,7 +7918,59 @@ index 375ba70..bbf38fa 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -773,8 +806,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -668,6 +1766,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+ 	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
+ 	if (dead())
+ 		return;
++	smooth::flush();
+ 	GSInitAndReadFIFO(data, qwords);
+ 	g_reads++;
+ }
+@@ -684,6 +1783,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+ {
+ 	if (dead())
+ 		return false;
++	smooth::flush();
+ 	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
+ }
+ 
+@@ -691,6 +1791,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+ {
+ 	if (dead())
+ 		return false;
++	smooth::flush();
+ 	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
+ }
+ 
+@@ -698,18 +1799,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+ {
+ 	if (dead())
+ 		return false;
++	smooth::flush();
+ 	g_reads++;
+ 	return PS2GSStateAccess::trip_read(g_trips[slot & 3], data, bytes);
+ }
+ 
+ void transfer_registers(std::uint64_t& buf, std::uint64_t& pos, std::uint64_t& reg)
+ {
++	smooth::flush();
+ 	buf = g_gs_renderer->m_env.BITBLTBUF.U64;
+ 	pos = g_gs_renderer->m_env.TRXPOS.U64;
+ 	reg = g_gs_renderer->m_env.TRXREG.U64;
+ }
+ 
+ bool picture(std::vector<std::uint32_t>& rgba, std::uint32_t& width, std::uint32_t& height)
++{
++	if (!dead())
++		smooth::flush();
++	return picture_now(rgba, width, height);
++}
++
++bool picture_now(std::vector<std::uint32_t>& rgba, std::uint32_t& width, std::uint32_t& height)
+ {
+ 	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
+ 		return false;
+@@ -773,8 +1883,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -6780,25 +7982,71 @@ index 375ba70..bbf38fa 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -989,6 +1023,12 @@ BackendStats stats()
+@@ -785,6 +1896,7 @@ void wait_idle()
+ {
+ 	if (dead())
+ 		return;
++	smooth::flush();
+ 	g_gs_renderer->Flush(GSState::VSYNC);
+ 	std::vector<u32> pixels;
+ 	u32 w = 0, h = 0;
+@@ -895,6 +2007,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+ 
+ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+ {
++	smooth::flush();
+ 	State s = state;
+ 	Extra x;
+ 	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
+@@ -929,6 +2042,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+ 
+ bool save(State& state, std::uint8_t* memory, Extras& extras)
+ {
++	smooth::flush();
+ 	freezeData data = {};
+ 	if (GSfreeze(FreezeAction::Size, &data) != 0)
+ 		return false;
+@@ -956,6 +2070,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+ 
+ void load_paths(const PathState (&paths)[4])
+ {
++	smooth::flush();
+ 	for (int i = 1; i < 4; i++)
+ 	{
+ 		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
+@@ -989,8 +2104,26 @@ BackendStats stats()
  	return s;
  }
  
 +// The game's camera and sun for the lighting effects (gs::post_scene)
 +void scene(const float* data, std::uint32_t count)
 +{
-+	GSSetSceneInfo(data, count);
++	if (smooth::on())
++		smooth::record_scene(data, count);
++	else
++		GSSetSceneInfo(data, count);
++}
++
++// the smoothing's clock: draws what is due and says when the next drawing is (ms, -1: none)
++int pump(int max_wait_ms)
++{
++	if (dead() || !smooth::on())
++		return -1;
++	return smooth::pump(max_wait_ms);
 +}
 +
  void close()
  {
++	smooth::flush();
  	g_guard.tell();
-@@ -1000,7 +1040,7 @@ void close()
+ 	GSclose(); // on_closing first
+ }
+@@ -1000,7 +2133,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,
 -		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close};
-+		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close, scene};
++		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close, scene, pump};
  	return b;
  }
  

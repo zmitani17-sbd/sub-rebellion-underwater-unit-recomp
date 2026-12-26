@@ -141,6 +141,23 @@ At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
 `REPORT.md` describes how it works.
 
+**Smooth motion** (`PS2_SMOOTH`, 60 to 300; off by default)
+- The game still runs at 30 pictures a second; the PCSX2 renderer draws the pictures in between. Each
+  picture's GS data is kept, and for every vertex the runtime works out where it was in the picture
+  before, then draws the picture again with its vertices part of the way there (and the camera the
+  lighting uses part of the way too), by the clock, ending with the picture as the game drew it.
+- Where a vertex was: the game's camera for the world (the GS's X, Y and Z put back in the world by
+  the picture's camera and out again by the one before), the player's own matrix for the player's
+  sub, and the shape found the same in the picture before for whatever moves by itself (enemies,
+  shots, the HUD's marks). A corner the game's clipper made (on the near plane, or far off the
+  screen) stays where it is: it sits on the plane from picture to picture, not on the world.
+- Only while the game shows a new picture every second refresh, and only as many pictures in between
+  as the card has time for (none when it has not). Menus, films and loading run as before.
+- Pictures are shown from the buffer the game draws into, so the real picture comes a refresh earlier
+  than the game would show it; it is still about one game frame behind, as any frame interpolation is.
+- `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves
+  every drawing as a picture and draws them at once.
+
 **Gameplay**
 - The sonar ping (cross) reaches farther: `PS2_SONAR_RANGE`, in percent (200 in `switches.txt`, 100 the
   original, 25 to 400). The ping is a cone that travels 300 units a frame for 14 frames (7 in the cave

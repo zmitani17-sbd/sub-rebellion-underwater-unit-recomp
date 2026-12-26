@@ -113,3 +113,9 @@ PS2_GS_SHADER_DIR=C:\path\to\ps2-native-recomp\pcsx2-gs\bin\resources
 # The sonar ping (cross / A) reaches this much farther, in percent: the buildings and rocks it outlines in green and the enemies it
 # finds, at the same speed (the ping just lasts longer). 100 = the original reach. Takes effect at the next start.
 PS2_SONAR_RANGE=200
+# Smooth motion: the game still runs at 30 pictures a second, and the renderer draws the pictures in between from where everything
+# was moving, so turning and moving look like 60 to 300 frames a second. A number from 60 to 300, best your monitor's refresh rate (for
+# example 120, 144 or 165); 0 = off, as the game draws it. Menus, films and anything not running at a steady 30 are shown as they are.
+# When the card has no time for them, fewer pictures in between are drawn, or none. Experimental. Takes effect at the next start;
+# PS2_SMOOTH_LOG=1 writes how it goes to the log every 10 seconds.
+PS2_SMOOTH=0

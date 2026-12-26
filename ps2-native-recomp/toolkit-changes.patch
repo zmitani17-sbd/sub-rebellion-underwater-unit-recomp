@@ -21,7 +21,7 @@ index 508ef0c..ea8e2a3 100644
      endforeach()
      list(APPEND GSP_SOURCES
 diff --git a/host/main.cpp b/host/main.cpp
-index aa35f18..d2b6f3c 100644
+index aa35f18..77fd4de 100644
 --- a/host/main.cpp
 +++ b/host/main.cpp
 @@ -5,6 +5,7 @@
@@ -32,7 +32,25 @@ index aa35f18..d2b6f3c 100644
  #include "ps2/ee_live.hpp"
  #include "ps2/iop_live.hpp"
  #include "ps2/vu_live.hpp"
-@@ -949,6 +950,16 @@ int main(int argc, char **argv) {
+@@ -652,6 +653,9 @@ static std::vector<std::string> g_switch_lines;
+     if (file.empty()) return;  // a runner without the quick keys has no game folder for it
+     std::string shown = switch_file::kName;
+     std::error_code error;
++    // PS2_SWITCH_FILE: the file's place for the renderer, which looks at it while the game runs and takes a change of a lighting switch
++    // at once (GSRendererHW.cpp, LiveSwitches; the Sub Rebellion switch tester writes the file)
++    ps2::os::set_env("PS2_SWITCH_FILE", ps2::os::utf8(file));
+     if (!std::filesystem::is_regular_file(file, error)) {
+         // Windows hides known extensions: a file Notepad saved as "switches.txt" with "Text documents" picked is switches.txt.txt
+         std::filesystem::path doubled = file;
+@@ -659,6 +663,7 @@ static std::vector<std::string> g_switch_lines;
+         if (!std::filesystem::is_regular_file(doubled, error)) return;
+         file = doubled;
+         shown += ".txt";
++        ps2::os::set_env("PS2_SWITCH_FILE", ps2::os::utf8(file));
+     }
+     std::string text;
+     std::FILE *f = ps2::os::open(ps2::os::utf8(file), "rb");
+@@ -949,6 +954,16 @@ int main(int argc, char **argv) {
          else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
          else return usage();
      }
@@ -3435,10 +3453,10 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..43e9cf3 100644
+index 98483f2..00dffb7 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-@@ -2,7 +2,13 @@
+@@ -2,7 +2,20 @@
  // SPDX-License-Identifier: GPL-3.0+
  
  #include "GS/Renderers/HW/GSRendererHW.h"
@@ -3447,12 +3465,19 @@ index 98483f2..43e9cf3 100644
 +#include <future>
 +#include <atomic>
 +#include <thread>
++#include <filesystem>
++#include <fstream>
++#include <iterator>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
  #include "GS/Renderers/HW/GSTextureReplacements.h"
 +#include "GS/Renderers/HW/GSSceneLight.h"
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -41,6 +47,11 @@ void GSRendererHW::SetTCOffset()
+@@ -41,6 +54,11 @@ void GSRendererHW::SetTCOffset()
  	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
  }
  
@@ -3464,7 +3489,7 @@ index 98483f2..43e9cf3 100644
  GSRendererHW::~GSRendererHW()
  {
  	g_texture_cache.reset();
-@@ -48,6 +59,7 @@ GSRendererHW::~GSRendererHW()
+@@ -48,6 +66,7 @@ GSRendererHW::~GSRendererHW()
  
  void GSRendererHW::Destroy()
  {
@@ -3472,7 +3497,7 @@ index 98483f2..43e9cf3 100644
  	g_texture_cache->RemoveAll(true, true, true);
  	GSRenderer::Destroy();
  }
-@@ -84,6 +96,7 @@ void GSRendererHW::Reset(bool hardware_reset)
+@@ -84,6 +103,7 @@ void GSRendererHW::Reset(bool hardware_reset)
  		g_texture_cache->ReadbackAll();
  
  	g_texture_cache->RemoveAll(true, true, true);
@@ -3480,7 +3505,7 @@ index 98483f2..43e9cf3 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +108,1625 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +115,1896 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3566,15 +3591,30 @@ index 98483f2..43e9cf3 100644
 +		u32 frames = 0;
 +	} s_scene;
 +
++	// Live switches: the runner names its switches.txt in PS2_SWITCH_FILE, and LiveSwitches (from VSync) looks at that file twice a
++	// second while the game runs. A change of a lighting switch there takes effect at once (the file's values win over the ones the game
++	// started with); a switch outside the lighting (the wide picture, the textures, the camera) still needs a restart, and the log says so.
++	std::map<std::string, std::string> s_live_values;
++	std::set<std::string> s_live_names; // the switches the lighting reads (filled by ReadSwitches)
++
++	const char* SwitchText(const char* name)
++	{
++		s_live_names.insert(name);
++		const auto it = s_live_values.find(name);
++		if (it != s_live_values.end())
++			return it->second.c_str();
++		return std::getenv(name);
++	}
++
 +	float EnvPercent(const char* name, float fallback)
 +	{
-+		const char* text = std::getenv(name);
++		const char* text = SwitchText(name);
 +		return text ? std::clamp(std::strtof(text, nullptr) / 100.0f, 0.0f, 1.0f) : fallback;
 +	}
 +
 +	float EnvNumber(const char* name, float fallback, float low, float high)
 +	{
-+		const char* text = std::getenv(name);
++		const char* text = SwitchText(name);
 +		const float value = text ? std::strtof(text, nullptr) : 0.0f;
 +		return value > 0.0f ? std::clamp(value, low, high) : fallback;
 +	}
@@ -3603,9 +3643,9 @@ index 98483f2..43e9cf3 100644
 +		}
 +	};
 +
-+	const LightSwitches& Switches()
++	LightSwitches ReadSwitches()
 +	{
-+		static const LightSwitches value = [] {
++		{
 +			LightSwitches s;
 +			s.ao = EnvPercent("PS2_AO", 0.0f);
 +			s.ao_radius = EnvNumber("PS2_AO_RADIUS", 6.0f, 1.0f, 64.0f);
@@ -3643,13 +3683,25 @@ index 98483f2..43e9cf3 100644
 +			s.shadow_player = EnvPercent("PS2_SHADOW_PLAYER", 1.0f) > 0.0f;
 +			s.water_steady = EnvPercent("PS2_WATER_STEADY", 1.0f) > 0.0f;
 +			s.sub_lights = std::clamp(EnvPercent("PS2_SUB_LIGHTS", 1.0f), 0.0f, 1.6f);
-+			const char* debug = std::getenv("PS2_LIGHT_DEBUG");
++			const char* debug = SwitchText("PS2_LIGHT_DEBUG");
 +			s.debug = debug ? std::clamp(std::atoi(debug), 0, 8) : 0;
-+			const char* half = std::getenv("PS2_LIGHT_HALF");
++			const char* half = SwitchText("PS2_LIGHT_HALF");
 +			s.half = half ? (std::atoi(half) != 0 ? 1 : 0) : -1;
 +			return s;
-+		}();
-+		return value;
++		}
++	}
++
++	LightSwitches s_switches = {};
++	bool s_switches_read = false;
++
++	const LightSwitches& Switches()
++	{
++		if (!s_switches_read)
++		{
++			s_switches = ReadSwitches();
++			s_switches_read = true;
++		}
++		return s_switches;
 +	}
 +
 +	// row vector times the 3x3 part of a matrix (rows of four): a direction from the game's world into the camera's frame
@@ -5092,8 +5144,252 @@ index 98483f2..43e9cf3 100644
 +	s_scene.age = 0;
 +}
 +
++namespace
++{
++	// PS2_SWITCH_FILE, set by the runner: the game's switches.txt
++	std::filesystem::path SwitchFile()
++	{
++#ifdef _WIN32
++		const wchar_t* w = _wgetenv(L"PS2_SWITCH_FILE");
++		return (w && *w) ? std::filesystem::path(w) : std::filesystem::path();
++#else
++		const char* p = std::getenv("PS2_SWITCH_FILE");
++		return (p && *p) ? std::filesystem::path(p) : std::filesystem::path();
++#endif
++	}
++
++	std::string TrimText(const std::string& text)
++	{
++		size_t begin = 0, end = text.size();
++		while (begin < end && std::isspace(static_cast<unsigned char>(text[begin])))
++			begin++;
++		while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])))
++			end--;
++		return text.substr(begin, end - begin);
++	}
++
++	std::string Unquote(std::string text)
++	{
++		if (text.size() >= 2 && text.front() == '"' && text.back() == '"')
++			text = TrimText(text.substr(1, text.size() - 2));
++		return text;
++	}
++
++	// the file's PS2_ lines as the runner reads them (host/switch_file.cpp): NAME=value, "set " in front and quotes allowed, # starts a
++	// note, Notepad's UTF-16 and a UTF-8 mark read too
++	bool ReadSwitchFile(const std::filesystem::path& file, std::map<std::string, std::string>& out)
++	{
++		std::ifstream in(file, std::ios::binary);
++		if (!in)
++			return false;
++		std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++		if (text.size() > (1u << 16))
++			return false;
++		if (text.size() >= 2 && static_cast<unsigned char>(text[0]) == 0xFF && static_cast<unsigned char>(text[1]) == 0xFE)
++		{
++			std::string narrow;
++			for (size_t i = 2; i + 1 < text.size(); i += 2)
++				narrow += text[i + 1] == 0 ? text[i] : '?';
++			text = narrow;
++		}
++		if (text.rfind("\xEF\xBB\xBF", 0) == 0)
++			text.erase(0, 3);
++		size_t at = 0;
++		while (at < text.size())
++		{
++			size_t end = text.find('\n', at);
++			if (end == std::string::npos)
++				end = text.size();
++			std::string line = TrimText(text.substr(at, end - at));
++			at = end + 1;
++			if (line.empty() || line[0] == '#')
++				continue;
++			if (line.size() > 4 && (line[0] == 's' || line[0] == 'S') && (line[1] == 'e' || line[1] == 'E') && (line[2] == 't' || line[2] == 'T') &&
++				(line[3] == ' ' || line[3] == '\t'))
++				line = TrimText(line.substr(4));
++			line = Unquote(line);
++			const size_t equals = line.find('=');
++			if (equals == std::string::npos)
++				continue;
++			const std::string name = TrimText(line.substr(0, equals));
++			const std::string value = Unquote(TrimText(line.substr(equals + 1)));
++			if (name.size() > 4 && name.rfind("PS2_", 0) == 0 && !value.empty())
++				out[name] = value;
++		}
++		return true;
++	}
++
++	// the frame times since the last change of the switches (or of the tester's step), for the switch tester: written twice a second to
++	// switch-test-perf.txt next to switches.txt
++	struct SwitchPerf
++	{
++		std::chrono::steady_clock::time_point last = {}, since = {};
++		std::vector<float> ms;
++		u32 lit = 0;
++		u32 change = 0;
++		std::string step;
++	} s_perf;
++
++	void PerfReset(std::chrono::steady_clock::time_point now)
++	{
++		s_perf.ms.clear();
++		s_perf.lit = 0;
++		s_perf.since = now;
++		s_perf.change++;
++	}
++
++	struct PerfSummary
++	{
++		size_t frames = 0;
++		float avg = 0.0f, p99 = 0.0f, worst = 0.0f;
++		size_t over20 = 0, over34 = 0;
++	};
++
++	PerfSummary Summarise()
++	{
++		PerfSummary s;
++		s.frames = s_perf.ms.size();
++		if (s.frames == 0)
++			return s;
++		double sum = 0.0;
++		for (const float v : s_perf.ms)
++		{
++			sum += v;
++			s.worst = std::max(s.worst, v);
++			s.over20 += v > 20.0f ? 1 : 0;
++			s.over34 += v > 34.0f ? 1 : 0;
++		}
++		s.avg = static_cast<float>(sum / static_cast<double>(s.frames));
++		std::vector<float> sorted = s_perf.ms;
++		const size_t k = std::min(sorted.size() - 1, static_cast<size_t>(static_cast<double>(sorted.size()) * 0.99));
++		std::nth_element(sorted.begin(), sorted.begin() + k, sorted.end());
++		s.p99 = sorted[k];
++		return s;
++	}
++
++	void WritePerf(const std::filesystem::path& file, std::chrono::steady_clock::time_point now)
++	{
++		const PerfSummary s = Summarise();
++		std::filesystem::path out = file;
++		out.replace_filename("switch-test-perf.txt");
++		std::filesystem::path temp = out;
++		temp += ".new";
++		{
++			std::ofstream f(temp, std::ios::binary | std::ios::trunc);
++			if (!f)
++				return;
++			char text[512];
++			std::snprintf(text, sizeof(text),
++				"step %s\nchange %u\nseconds %.1f\nframes %zu\navg_ms %.2f\np99_ms %.2f\nmax_ms %.2f\nover_20ms %zu\nover_34ms %zu\nlit_frames %u\n",
++				s_perf.step.empty() ? "-" : s_perf.step.c_str(), s_perf.change,
++				std::chrono::duration<double>(now - s_perf.since).count(), s.frames, s.avg, s.p99, s.worst, s.over20, s.over34, s_perf.lit);
++			f << text;
++		}
++		std::error_code error;
++		std::filesystem::rename(temp, out, error);
++	}
++
++	// Called at each vertical blank (lit: the lighting ran in the frame that ends). Twice a second: has switches.txt changed?
++	void LiveSwitches(bool lit)
++	{
++		static const std::filesystem::path file = SwitchFile();
++		if (file.empty())
++			return;
++		const auto now = std::chrono::steady_clock::now();
++		if (s_perf.last.time_since_epoch().count() != 0)
++		{
++			const float ms = std::chrono::duration<float, std::milli>(now - s_perf.last).count();
++			if (ms < 1000.0f && s_perf.ms.size() < 200000) // a pause (a menu of the window, a moved window) is not a slow frame
++				s_perf.ms.push_back(ms);
++		}
++		else
++			s_perf.since = now;
++		s_perf.last = now;
++		s_perf.lit += lit ? 1 : 0;
++		static u32 count = 0;
++		if (++count % 30 != 0)
++			return;
++		std::error_code error;
++		const auto time = std::filesystem::last_write_time(file, error);
++		static std::filesystem::file_time_type seen = {};
++		static bool first = true;
++		std::map<std::string, std::string> values;
++		if (!error && (first || time != seen) && ReadSwitchFile(file, values))
++		{
++			const auto step_of = [](const std::map<std::string, std::string>& m) {
++				const auto it = m.find("PS2_TEST_STEP");
++				return it != m.end() ? it->second : std::string();
++			};
++			if (first)
++			{
++				first = false;
++				s_perf.step = step_of(values);
++			}
++			else
++			{
++				// what the lighting uses now (the file's values from before, else the ones the game started with) against the file
++				const auto now_value = [](const std::map<std::string, std::string>& m, const std::string& name) {
++					const auto it = m.find(name);
++					if (it != m.end())
++						return it->second;
++					const char* e = std::getenv(name.c_str());
++					return e ? std::string(e) : std::string();
++				};
++				std::set<std::string> names;
++				for (const auto& [name, value] : values)
++					names.insert(name);
++				for (const auto& [name, value] : s_live_values)
++					names.insert(name);
++				std::string live, later;
++				for (const std::string& name : names)
++				{
++					if (name == "PS2_TEST_STEP" || name == "PS2_SWITCH_FILE")
++						continue;
++					const std::string before = now_value(s_live_values, name), after = now_value(values, name);
++					if (before == after)
++						continue;
++					std::string& list = s_live_names.count(name) ? live : later;
++					list += (list.empty() ? "" : " ") + name + "=" + (after.empty() ? std::string("(unset)") : after);
++				}
++				const std::string step = step_of(values);
++				const bool changed = !live.empty() || step != s_perf.step;
++				if (changed)
++				{
++					const PerfSummary p = Summarise();
++					if (p.frames > 0)
++						std::fprintf(stderr, "[perf] %zu frames before the change: %.2f ms on average, 1%% worst %.2f ms, worst %.2f ms, %zu over 20 ms\n",
++							p.frames, p.avg, p.p99, p.worst, p.over20);
++				}
++				const bool reflections_fill = Switches().reflection_fill > 0.0f || Switches().window > 0.0f;
++				s_live_values = std::move(values);
++				if (!live.empty())
++				{
++					s_switches = ReadSwitches();
++					std::fprintf(stderr, "[switches] live from switches.txt: %s\n", live.c_str());
++					// the picture of the surroundings is only kept up while it is used: made afresh when it comes back
++					if (!reflections_fill && (s_switches.reflection_fill > 0.0f || s_switches.window > 0.0f) && s_env)
++					{
++						g_gs_device->Recycle(s_env);
++						s_env = nullptr;
++					}
++				}
++				if (!later.empty())
++					std::fprintf(stderr, "[switches] changed in switches.txt, taken at the next start: %s\n", later.c_str());
++				if (changed)
++				{
++					s_perf.step = step;
++					PerfReset(now);
++				}
++			}
++			seen = time;
++		}
++		WritePerf(file, now);
++	}
++} // namespace
++
  void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
  {
++	LiveSwitches(s_ao.done);
 +	static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +	if (trace)
 +		std::fprintf(stderr, "[light] frame %u draws %u lit %d scene age %u late %u screen %g %g %g %g proj %g %g %g\n", s_scene.frames, s_ao.draws,
@@ -5106,7 +5402,7 @@ index 98483f2..43e9cf3 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6760,145 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7038,145 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5252,7 +5548,7 @@ index 98483f2..43e9cf3 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7419,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +7697,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5279,7 +5575,7 @@ index 98483f2..43e9cf3 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7552,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +7830,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5294,7 +5590,7 @@ index 98483f2..43e9cf3 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12067,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12345,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;

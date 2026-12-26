@@ -16,7 +16,7 @@ with the tools in `texture-pack/`.
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
 | `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
-| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
 
@@ -46,6 +46,11 @@ with the tools in `texture-pack/`.
   most of the scene uses.
 - The sub's lamp glow (`PS2_SUB_LIGHTS`) only counts lights in the 3D scene near the camera, not
   the yellow of a menu's highlight.
+- The lighting switches change while the game runs: the game watches `switches.txt` (the runner
+  names it in `PS2_SWITCH_FILE`) and applies a lighting change within about a second. Switches
+  outside the lighting (21:9, textures, camera, `PS2_VU1_GUARD_BAND`) still need a restart; the
+  log says which. While the file is watched, the frame times since the last change go to
+  `switch-test-perf.txt` next to it.
 
 **Picture**
 - 21:9 (`PS2_WIDE_ASPECT=43:18`). F1, Widescreen switches back to 4:3.

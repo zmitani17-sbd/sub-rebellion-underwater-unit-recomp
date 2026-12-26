@@ -41,6 +41,8 @@ findstr /c:"ShadowMapMul" "pcsx2-gs\pcsx2\GS\Renderers\Common\GSDevice.h" >nul |
 findstr /c:"ShadowRasterPlayer" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
 findstr /c:"m_z_top" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSTextureCache.h" >nul || set "MISSING=1"
 findstr /c:"fog_draws" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
+findstr /c:"LiveSwitches" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
+findstr /c:"PS2_SWITCH_FILE" "host\main.cpp" >nul || set "MISSING=1"
 if defined MISSING (
   echo The changes are not in this folder any more, probably because the app updated itself. Tell Claude.
   pause

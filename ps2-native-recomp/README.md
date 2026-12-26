@@ -15,7 +15,7 @@ with the tools in `texture-pack/`.
 | Path | What it is |
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
-| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (all the options below), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
+| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
 | `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
@@ -26,7 +26,7 @@ with the tools in `texture-pack/`.
    README describes. Replace its `Start.cmd` with the one in `windows/`, or the app may update
    itself and put back the toolkit's own files.
 2. In the toolkit's folder, run `git apply toolkit-changes.patch`.
-3. Copy the four files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
+3. Copy the files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
    In `switches.txt`, point `PS2_TEX_PACK` at your texture folder, or set it to 0.
 4. Build. On Windows, put `windows/Rebuild Sub Rebellion.cmd` next to `Start.cmd` and run it.
    Anywhere else, run `bash scripts/port.sh Sub-Rebellion <your disc image> --native-only --no-explore`.
@@ -37,6 +37,15 @@ with the tools in `texture-pack/`.
 **Fix**
 - Flickering seabed and polygons. The VU instruction `ERCPR` rounded differently from `DIV`, which
   made geometry z-fight. This was a bug in the toolkit, reported upstream (`upstream-report/`).
+- Black loading screen. The game draws its loading picture (noise, the sonar sweep, the mission's
+  name, NOW LOADING) at the very front and its fade box a hair behind it; the GPU keeps depth as a
+  float that cannot tell the two apart, so the box covered everything. A shape of one depth no
+  longer passes over pixels the depth buffer is known to hold a hair nearer (`PS2_Z_EXACT`, on).
+- The lighting's water tint dimmed for a frame whenever a shot or blast was drawn: it took the fog
+  colour from the last draw, and those effects are drawn with black fog. It now takes the colour
+  most of the scene uses.
+- The sub's lamp glow (`PS2_SUB_LIGHTS`) only counts lights in the 3D scene near the camera, not
+  the yellow of a menu's highlight.
 
 **Picture**
 - 21:9 (`PS2_WIDE_ASPECT=43:18`). F1, Widescreen switches back to 4:3.

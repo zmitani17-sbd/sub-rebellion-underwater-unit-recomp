@@ -92,10 +92,10 @@ index 735efdf..ac44136 100644
          return false;
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..d35e263
+index 0000000..c773e4a
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1461 @@
+@@ -0,0 +1,1468 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -760,7 +760,12 @@ index 0000000..d35e263
 +	if (p1.z > 0.0 && p0.z > 1.5)
 +	{
 +		// the sub's lamps alone (nothing else is bright enough): a finer grid, so a thin lamp is caught the same way wherever it falls
-+		// (a lamp moving across a coarse grid would twinkle)
++		// (a lamp moving across a coarse grid would twinkle). Only lights in the 3D scene near the camera count: the depth (samp1, its
++		// size in p2.yz) must show something drawn there, nearer than 260 units (A and B in p1.w and p2.x), and not at the very front,
++		// where the game draws its menus and HUD (a menu's yellow highlight became a big yellow blob)
++		int2 dsize = ((int2)(p2.yz));
++		int2 dlast = dsize - ((int2)(1));
++		int2 dfirst = ((int2)(0));
 +		[loop] for (int y = 0; y < 8; y++)
 +		{
 +			[loop] for (int x = 0; x < 8; x++)
@@ -769,7 +774,9 @@ index 0000000..d35e263
 +				float3 c = Texture.SampleLevel(Sampler, uv, 0).rgb;
 +				float t = max(c.r, max(c.g, c.b));
 +				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
-+				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
++				float dz = Colour.Load(int3(clamp(((int2)(uv * p2.yz)), dfirst, dlast), 0)).r;
++				float vz = dz > 0.0 ? p2.x / max(dz - p1.w, 1.0e-12) : 1.0e6;
++				if (dz > 0.0 && dz < 1.0 && vz < 260.0 && c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
 +					sum += c / max(t, 1.0e-4) * (smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t) * p1.z);
 +			}
 +		}
@@ -1559,10 +1566,10 @@ index 0000000..d35e263
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..6d3cece
+index 0000000..3b57425
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1424 @@
+@@ -0,0 +1,1431 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2238,7 +2245,12 @@ index 0000000..6d3cece
 +	if (p1.z > 0.0 && p0.z > 1.5)
 +	{
 +		// the sub's lamps alone (nothing else is bright enough): a finer grid, so a thin lamp is caught the same way wherever it falls
-+		// (a lamp moving across a coarse grid would twinkle)
++		// (a lamp moving across a coarse grid would twinkle). Only lights in the 3D scene near the camera count: the depth (samp1, its
++		// size in p2.yz) must show something drawn there, nearer than 260 units (A and B in p1.w and p2.x), and not at the very front,
++		// where the game draws its menus and HUD (a menu's yellow highlight became a big yellow blob)
++		ivec2 dsize = ivec2(p2.yz);
++		ivec2 dlast = dsize - ivec2(1);
++		ivec2 dfirst = ivec2(0);
 +		for (int y = 0; y < 8; y++)
 +		{
 +			for (int x = 0; x < 8; x++)
@@ -2247,7 +2259,9 @@ index 0000000..6d3cece
 +				vec3 c = textureLod(samp0, uv, 0.0).rgb;
 +				float t = max(c.r, max(c.g, c.b));
 +				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
-+				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
++				float dz = texelFetch(samp1, clamp(ivec2(uv * p2.yz), dfirst, dlast), 0).r;
++				float vz = dz > 0.0 ? p2.x / max(dz - p1.w, 1.0e-12) : 1.0e6;
++				if (dz > 0.0 && dz < 1.0 && vz < 260.0 && c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
 +					sum += c / max(t, 1.0e-4) * (smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t) * p1.z);
 +			}
 +		}
@@ -3421,7 +3435,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..d6ba4f2 100644
+index 98483f2..43e9cf3 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -3466,7 +3480,7 @@ index 98483f2..d6ba4f2 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +108,1600 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +108,1625 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3510,6 +3524,9 @@ index 98483f2..d6ba4f2 100644
 +//   PS2_SUB_LIGHTS    the sub's own lamps (small, strongly yellow to orange, near the camera) at full brightness through any shadow,
 +//                     crease, murk or tint of the water, with a glow of their own, so they show in the darkest places; percent, up to
 +//                     160 (more glow; 100 if not set, 0 leaves them to the lighting like the rest)
++//   PS2_Z_EXACT       not an effect, a fix, on unless set to 0: a shape of one depth that the GPU's float depth cannot tell from the
++//                     pixels drawn a hair nearer no longer passes over them (Sub Rebellion's loading screen was blacked out by
++//                     the fade box the game draws behind it)
 +//   PS2_WATER_STEADY  the water's own colour (for PS2_ABSORPTION and PS2_MURK) kept from frame to frame and changed slowly toward the
 +//                     open water the picture shows, so looking down at the seabed does not change it (on if not set)
 +//   PS2_LIGHT_HALF    1 the effects at half size (a quarter of the work), 0 full size; unset: half when the picture is 3x the PS2's
@@ -3528,8 +3545,13 @@ index 98483f2..d6ba4f2 100644
 +		u32 late = 0; // depth-writing triangle draws into the picture after it was lit (PS2_LIGHT_TRACE)
 +		bool done = false;
 +		float ofx = 0.0f, ofy = 0.0f; // the scene's drawing offset (XYOFFSET) in pixels
-+		u32 fog = 0;                  // the scene's fog colour (FOGCOL)
++		// the fog colours of this frame's fogged scene draws and how many draws used each: the one most of the scene uses is the scene's
++		// (a blast or a shot is drawn with black fog so that it fades out with distance; taken from the last draw, that black dimmed and
++		// shifted the water's tint for the frame it was drawn in)
++		u32 fogs[4] = {};
++		u32 fog_draws[4] = {};
 +	} s_ao;
++	u32 s_scene_fog = 0; // the scene's fog colour, kept from frame to frame
 +
 +	struct SceneInfo
 +	{
@@ -3672,7 +3694,20 @@ index 98483f2..d6ba4f2 100644
 +		p[11] = -(sc[13] - s_ao.ofy) / sc[5];
 +		p[12] = pr[0] / w;
 +		p[13] = pr[5] / w;
-+		p[15] = static_cast<float>(s_ao.fog & 0xFFFFFFu);
++		{
++			int most = -1;
++			for (int i = 0; i < 4; i++)
++				if (s_ao.fog_draws[i] > 0 && (most < 0 || s_ao.fog_draws[i] > s_ao.fog_draws[most]))
++					most = i;
++			if (most >= 0 && s_ao.fogs[most] != s_scene_fog)
++			{
++				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
++				if (trace)
++					std::fprintf(stderr, "[light] fog colour %06x (%u of the fogged draws), was %06x\n", s_ao.fogs[most], s_ao.fog_draws[most], s_scene_fog);
++				s_scene_fog = s_ao.fogs[most];
++			}
++		}
++		p[15] = static_cast<float>(s_scene_fog);
 +
 +		float sun[3] = {s_scene.light[0], s_scene.light[1], s_scene.light[2]};
 +		if (!Normalize(sun))
@@ -4937,7 +4972,7 @@ index 98483f2..d6ba4f2 100644
 +
 +		// the sub's own lamps (PS2_SUB_LIGHTS) glow, however dark it is around them: a glow of their own, from the picture as the game drew
 +		// it (only small, strongly yellow to orange lights count), at half the PS2's picture, blurred and added
-+		if (sw.sub_lights > 0.0f && colour && lit)
++		if (sw.sub_lights > 0.0f && colour && lit && depth && s_scene.player_ok)
 +		{
 +			using Pass = GSDevice::SceneLightPass;
 +			const GSVector2i b1(std::max(static_cast<int>(size.x / scale / 2.0f), 16), std::max(static_cast<int>(size.y / scale / 2.0f), 16));
@@ -4953,7 +4988,11 @@ index 98483f2..d6ba4f2 100644
 +				q[4] = static_cast<float>(size.x) / b1.x;
 +				q[5] = static_cast<float>(size.y) / b1.y;
 +				q[6] = 4.0f;
-+				g_gs_device->DoSceneLighting(Pass::Bright, colour, nullptr, a1, q);
++				q[7] = effects[6]; // the depth's A and B: the distance is B / (depth - A)
++				q[8] = effects[7];
++				q[9] = static_cast<float>(size.x);
++				q[10] = static_cast<float>(size.y);
++				g_gs_device->DoSceneLighting(Pass::Bright, colour, depth, a1, q);
 +				float h[32] = {1.0f / b1.x, 0.0f};
 +				g_gs_device->DoSceneLighting(Pass::Blur, a1, nullptr, t1, h);
 +				float v[32] = {0.0f, 1.0f / b1.y};
@@ -5067,7 +5106,7 @@ index 98483f2..d6ba4f2 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6735,133 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6760,145 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5093,7 +5132,19 @@ index 98483f2..d6ba4f2 100644
 +				s_ao.draws++;
 +				s_ao.ofx = static_cast<float>(m_context->XYOFFSET.OFX) / 16.0f;
 +				s_ao.ofy = static_cast<float>(m_context->XYOFFSET.OFY) / 16.0f;
-+				s_ao.fog = m_draw_env->FOGCOL.U32[0];
++				if (PRIM->FGE)
++				{
++					const u32 f = m_draw_env->FOGCOL.U32[0] & 0xFFFFFFu;
++					for (int i = 0; i < 4; i++)
++					{
++						if (s_ao.fog_draws[i] == 0 || s_ao.fogs[i] == f)
++						{
++							s_ao.fogs[i] = f;
++							s_ao.fog_draws[i]++;
++							break;
++						}
++					}
++				}
 +				static const bool ztrace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +				static u32 zseen = 0xffffffffu;
 +				if (ztrace && zseen != m_cached_ctx.ZBUF.PSM)
@@ -5201,6 +5252,56 @@ index 98483f2..d6ba4f2 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
+@@ -5650,6 +7419,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+ 			m_conf.ps.zclamp = true;
+ 		}
+ 	}
++
++	// PS2_Z_EXACT (on unless set to 0): the GPU keeps depth as a float with 24 bits, so near the top of the 32-bit range up to 256
++	// neighbouring Z values become the same number. A shape of one depth tested "greater or equal" against pixels drawn a little
++	// nearer, in the same rounding step, then passes where the console fails it. Sub Rebellion's loading screen is drawn at Z FFFFFFFF
++	// and the game's fade-to-black box at FFFFFFFE behind it: the box blacked out the whole loading screen (the noise, the sonar sweep,
++	// the mission's name and NOW LOADING). When this depth target is known to hold a larger Z in the same step, the shape's depth goes
++	// one step down, below those pixels and still above every smaller Z.
++	static const bool z_exact = [] {
++		const char* v = std::getenv("PS2_Z_EXACT");
++		return !(v && v[0] == '0');
++	}();
++	if (z_exact && ds && m_conf.depth.ztst == ZTST_GEQUAL && m_vt.m_eq.z && GSLocalMemory::m_psm[m_cached_ctx.ZBUF.PSM].trbpp == 32)
++	{
++		const u32 z = m_vertex->buff[(m_vt.m_primclass == GS_SPRITE_CLASS) ? 1 : 0].XYZ.Z;
++		if (z < ds->m_z_top && static_cast<float>(z) == static_cast<float>(ds->m_z_top))
++		{
++			const u32 below = static_cast<u32>(std::nextafter(static_cast<float>(z), 0.0f));
++			m_conf.cb_vs.max_depth = std::min(m_conf.cb_vs.max_depth, below);
++		}
++	}
+ }
+ 
+ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
+@@ -5763,6 +7552,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+ 		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
+ 		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
+ 
++		// The exact largest Z written (PS2_Z_EXACT): the trace keeps Z as a float, exact only when the shape's depth is constant.
++		if (m_cached_ctx.DepthWrite())
++		{
++			const u32 top = m_vt.m_eq.z ? m_vertex->buff[(m_vt.m_primclass == GS_SPRITE_CLASS) ? 1 : 0].XYZ.Z :
++			                              (m_vt.m_max.p.z >= 4294967040.0f ? 0xFFFFFFFFu : static_cast<u32>(std::max(m_vt.m_max.p.z, 0.0f)));
++			ds->m_z_top = std::max(ds->m_z_top, top);
++		}
++
+ 		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
+ 		{
+ 			ds->m_alpha_max &= 128;
+@@ -10270,6 +12067,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+ 			ds->m_dirty.clear();
+ 			ds->m_alpha_max = z >> 24;
+ 			ds->m_alpha_min = z >> 24;
++			ds->m_z_top = z;
+ 
+ 			if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
+ 			{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
 new file mode 100644
 index 0000000..adb34b1
@@ -5366,7 +5467,7 @@ index 0000000..2dd289a
 +	}
 +} // namespace GSSharpText
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
-index 933ac73..8b02f89 100644
+index 933ac73..3ae35f1 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
 @@ -4,6 +4,7 @@
@@ -5377,7 +5478,39 @@ index 933ac73..8b02f89 100644
  #include "GS/GSState.h"
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
-@@ -7011,12 +7012,16 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+@@ -2910,6 +2911,7 @@ GSTextureCache::Target* GSTextureCache::LookupDrawTarget(GIFRegTEX0 TEX0, const
+ 				dst_match->m_dirty = {};
+ 				dst->m_alpha_max = dst_match->m_alpha_max;
+ 				dst->m_alpha_min = dst_match->m_alpha_min;
++				dst->m_z_top = dst_match->m_z_top;
+ 
+ 				// Don't bother copying the old target in if the whole thing is dirty.
+ 				if (dst->m_dirty.empty() || (~dst->m_dirty.GetDirtyChannels() & GSUtil::GetChannelMask(TEX0.PSM)) != 0 ||
+@@ -3042,6 +3044,7 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper&
+ 		dst->m_texture = tex;
+ 		dst->m_alpha_min = 0;
+ 		dst->m_alpha_max = 0;
++		dst->m_z_top = 0;
+ 	}
+ 	else if ((used || type == GSTextureCache::DepthStencil) && (std::abs(static_cast<s16>(GSLocalMemory::m_psm[dst->m_TEX0.PSM].bpp - GSLocalMemory::m_psm[TEX0.PSM].bpp)) == 16))
+ 	{
+@@ -3730,6 +3733,7 @@ bool GSTextureCache::PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, cons
+ 							dst->m_valid_alpha_high = old_dst->m_valid_alpha_high;
+ 							dst->m_alpha_max = old_dst->m_alpha_max;
+ 							dst->m_alpha_min = old_dst->m_alpha_min;
++							dst->m_z_top = old_dst->m_z_top;
+ 							dst->m_rt_alpha_scale = old_dst->m_rt_alpha_scale;
+ 
+ 							g_gs_device->CopyRect(old_dst->m_texture, dst->m_texture, copy_rect, 0, 0);
+@@ -5545,6 +5549,7 @@ bool GSTextureCache::Move(u32 SBP, u32 SBW, u32 SPSM, int sx, int sy, u32 DBP, u
+ 			dst->m_valid_alpha_high |= src->m_valid_alpha_high;
+ 		dst->m_alpha_max = src->m_alpha_max;
+ 		dst->m_alpha_min = src->m_alpha_min;
++		dst->m_z_top = src->m_z_top;
+ 		dst->m_alpha_range |= src->m_alpha_range;
+ 	}
+ 
+@@ -7011,12 +7016,16 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
  	                  (clut ? GSConfig.DumpPaletteTextures : GSConfig.DumpDirectTextures);
  	const bool replace = GSConfig.LoadTextureReplacements && GSTextureReplacements::HasAnyReplacementTextures();
  	bool can_cache = (TEX0.PSM >= PSMT8H && TEX0.PSM <= PSMT4HH) ? CanPreloadTextureSize(TEX0.TW, TEX0.TH) : CanCacheTextureSize(TEX0.TW, TEX0.TH);
@@ -5396,7 +5529,7 @@ index 933ac73..8b02f89 100644
  
  	// handle dumping first, this is mostly isolated.
  	if (dump)
-@@ -7041,7 +7046,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+@@ -7041,7 +7050,7 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
  	auto it = m_hash_cache.find(key);
  
  	// if this fails, and paltex is on, try indexed texture
@@ -5405,7 +5538,7 @@ index 933ac73..8b02f89 100644
  	if (needs_second_lookup && it == m_hash_cache.end())
  		it = m_hash_cache.find(key.WithRemovedCLUTHash());
  
-@@ -7093,6 +7098,41 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
+@@ -7093,6 +7102,41 @@ GSTextureCache::HashCacheEntry* GSTextureCache::LookupHashCache(const GIFRegTEX0
  		}
  	}
  
@@ -5447,7 +5580,15 @@ index 933ac73..8b02f89 100644
  	// Using paltex without full preloading is a disaster case here. basically, unless *all* textures are
  	// replaced, any texture can get populated without the hash cache, which means it'll get partial invalidated,
  	// and unless it's 100% removed, this partial texture will always take precedence over future hash cache
-@@ -9206,3 +9246,13 @@ u64 GSTextureCache::HashCacheKeyHash::operator()(const HashCacheKey& key) const
+@@ -7866,6 +7910,7 @@ GSTextureCache::Target::Target(GIFRegTEX0 TEX0, int type, const GSVector2i& unsc
+ 		m_alpha_min = 0;
+ 		m_alpha_max = 0;
+ 	}
++	m_z_top = 0;
+ 	m_32_bits_fmt |= (GSLocalMemory::m_psm[TEX0.PSM].trbpp != 16);
+ }
+ 
+@@ -9206,3 +9251,13 @@ u64 GSTextureCache::HashCacheKeyHash::operator()(const HashCacheKey& key) const
  		static_cast<u64>(key.region_width) | (static_cast<u64>(key.region_height) << 16));
  	return h;
  }
@@ -5462,10 +5603,20 @@ index 933ac73..8b02f89 100644
 +	return false;
 +}
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
-index feb5d79..45957dc 100644
+index feb5d79..83663d6 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
-@@ -605,6 +605,7 @@ public:
+@@ -238,6 +238,9 @@ public:
+ 		int m_alpha_max = 0;
+ 		int m_alpha_min = 0;
+ 		bool m_alpha_range = false;
++		// The largest Z the draws wrote into this depth target since it was last cleared, exactly (m_alpha_max keeps only the top 8 bits).
++		// 0 when unknown. Used by PS2_Z_EXACT in GSRendererHW::EmulateZbuffer.
++		u32 m_z_top = 0;
+ 
+ 		// Valid alpha means "we have rendered to the alpha channel of this target".
+ 		// A false value means that the alpha in local memory is still valid/up-to-date.
+@@ -605,6 +608,7 @@ public:
  
  	/// Invalidates a temporary source, a partial copy only created from the current RT/DS for the current draw.
  	void InvalidateTemporarySource();

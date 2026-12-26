@@ -92,10 +92,10 @@ index 735efdf..ac44136 100644
          return false;
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..93150c8
+index 0000000..6052490
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1329 @@
+@@ -0,0 +1,1344 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -654,12 +654,17 @@ index 0000000..93150c8
 +		return o_col0;
 +	}
 +
++	// what glows (the sub's lamps, lit windows: bright and strongly coloured) keeps its light in a shadow and a crease
++	float3 own_colour = Colour.Load(int3(((int2)(g_tex / depth_texel())), 0)).rgb;
++	float top = max(own_colour.r, max(own_colour.g, own_colour.b));
++	float glow = smoothstep(0.55, 0.85, top) * smoothstep(0.3, 0.55, (top - min(own_colour.r, min(own_colour.g, own_colour.b))) / max(top, 1.0e-4));
++	blocked *= 1.0 - glow;
 +	float shade = 1.0;
 +	float3 light = ((float3)(0.0));
 +	if (fade > 0.0)
 +	{
 +		if (p0.x > 0.0)
-+			shade -= p0.x * fade * occlusion(d);
++			shade -= p0.x * fade * occlusion(d) * (1.0 - glow);
 +		if (p1.x > 0.0)
 +			shade *= 1.0 - p1.x * fade * blocked;
 +		if (p0.z > 0.0)
@@ -1150,10 +1155,11 @@ index 0000000..93150c8
 +		else
 +			blocked = map_blocked_plane(t, h, g, bias, size);
 +		// a side turned from the sun is in the shadow of its own thing: the game's own light already darkens that, so there it gives way
-+		// (fading in as the side turns toward the sun); but in the shadow of something standing well above it (a building over the seabed)
-+		// it stays, so the far sides of the bumps in a shadow do not show through it in stripes
++		// (fading in as the side turns toward the sun); but a side turned only a little from the sun, in the shadow of something standing
++		// well above it (the far side of a bump in a building's shadow), stays shaded, so such sides do not show through the shadow in
++		// stripes. The player's map (p7.z) always gives way: the sub's own far sides are the game's to darken.
 +		float above = found > 0.0 ? above_sum / found : 0.0;
-+		float own = 1.0 - smoothstep(12.0, 40.0, above);
++		float own = p7.z > 0.0 ? 1.0 : 1.0 - smoothstep(12.0, 40.0, above) * smoothstep(-0.35, -0.15, facing);
 +		float side = lerp(1.0, smoothstep(0.0, 0.25, facing), own);
 +		lit = 1.0 - blocked * (p7.z > 0.0 ? smoothstep(1.0, 8.0, edge) : smoothstep(4.0, 48.0, edge)) * side;
 +		}
@@ -1185,13 +1191,17 @@ index 0000000..93150c8
 +// finished picture's copy, whose pixel (0, 0) holds the colour so far (alpha 1 once there is one). p0.xy: the copy's size, p0.z: the
 +// game's fog colour (r + 256 g + 65536 b), p0.w: how far each frame moves toward the open water it shows (0 to 1). Open water is where
 +// nothing was drawn, looked for over the upper two thirds of the picture; a frame that shows none keeps the colour so far (looking down at
-+// the seabed changes nothing). The first colour: the open water, or the fog's colour when none shows yet.
++// the seabed changes nothing), and once there is a colour, a sample far from it is left out (an explosion or a glow drawn without depth).
++// The first colour: the open water, or the fog's colour when none shows yet.
 +float4 ps_waterprobe(PS_INPUT input) : SV_Target0
 +{
 +	g_tex = input.t;
 +	g_pixel = input.p.xy;
 +	float4 o_col0 = (float4)0;
 +	int2 size = ((int2)(p0.xy));
++	int2 corner = ((int2)(0));
++	float4 old = Colour.Load(int3(corner, 0));
++	float old_light = luma(old.rgb);
 +	float3 sum = ((float3)(0.0));
 +	float found = 0.0;
 +	[loop] for (int j = 0; j < 6; j++)
@@ -1202,13 +1212,18 @@ index 0000000..93150c8
 +			int2 px = clamp(((int2)(at * p0.xy)), ((int2)(1)), size - 1);
 +			if (Texture.Load(int3(px, 0)).r <= 0.0)
 +			{
-+				sum += Colour.Load(int3(px, 0)).rgb;
-+				found += 1.0;
++				float3 c = Colour.Load(int3(px, 0)).rgb;
++				// once there is a colour, only what is near it counts: an explosion, a flash or a glow drawn without depth is not water
++				float l = luma(c);
++				bool near_old = old.a < 0.5 || (l < old_light * 1.35 + 0.02 && l > old_light * 0.7 - 0.02 && length(c - old.rgb) < 0.12 + old_light * 0.3);
++				if (near_old)
++				{
++					sum += c;
++					found += 1.0;
++				}
 +			}
 +		}
 +	}
-+	int2 corner = ((int2)(0));
-+	float4 old = Colour.Load(int3(corner, 0));
 +	float3 seen = found > 0.0 ? sum / found : fog_from(p0.z);
 +	float3 c;
 +	if (old.a < 0.5)
@@ -1427,10 +1442,10 @@ index 0000000..93150c8
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..d5b8386
+index 0000000..d1fe000
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1292 @@
+@@ -0,0 +1,1307 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2008,12 +2023,17 @@ index 0000000..d5b8386
 +		return;
 +	}
 +
++	// what glows (the sub's lamps, lit windows: bright and strongly coloured) keeps its light in a shadow and a crease
++	vec3 own_colour = texelFetch(samp1, ivec2(v_tex / depth_texel()), 0).rgb;
++	float top = max(own_colour.r, max(own_colour.g, own_colour.b));
++	float glow = smoothstep(0.55, 0.85, top) * smoothstep(0.3, 0.55, (top - min(own_colour.r, min(own_colour.g, own_colour.b))) / max(top, 1.0e-4));
++	blocked *= 1.0 - glow;
 +	float shade = 1.0;
 +	vec3 light = vec3(0.0);
 +	if (fade > 0.0)
 +	{
 +		if (p0.x > 0.0)
-+			shade -= p0.x * fade * occlusion(d);
++			shade -= p0.x * fade * occlusion(d) * (1.0 - glow);
 +		if (p1.x > 0.0)
 +			shade *= 1.0 - p1.x * fade * blocked;
 +		if (p0.z > 0.0)
@@ -2476,10 +2496,11 @@ index 0000000..d5b8386
 +		else
 +			blocked = map_blocked_plane(t, h, g, bias, size);
 +		// a side turned from the sun is in the shadow of its own thing: the game's own light already darkens that, so there it gives way
-+		// (fading in as the side turns toward the sun); but in the shadow of something standing well above it (a building over the seabed)
-+		// it stays, so the far sides of the bumps in a shadow do not show through it in stripes
++		// (fading in as the side turns toward the sun); but a side turned only a little from the sun, in the shadow of something standing
++		// well above it (the far side of a bump in a building's shadow), stays shaded, so such sides do not show through the shadow in
++		// stripes. The player's map (p7.z) always gives way: the sub's own far sides are the game's to darken.
 +		float above = found > 0.0 ? above_sum / found : 0.0;
-+		float own = 1.0 - smoothstep(12.0, 40.0, above);
++		float own = p7.z > 0.0 ? 1.0 : 1.0 - smoothstep(12.0, 40.0, above) * smoothstep(-0.35, -0.15, facing);
 +		float side = mix(1.0, smoothstep(0.0, 0.25, facing), own);
 +		lit = 1.0 - blocked * (p7.z > 0.0 ? smoothstep(1.0, 8.0, edge) : smoothstep(4.0, 48.0, edge)) * side;
 +		}
@@ -2506,10 +2527,14 @@ index 0000000..d5b8386
 +// finished picture's copy, whose pixel (0, 0) holds the colour so far (alpha 1 once there is one). p0.xy: the copy's size, p0.z: the
 +// game's fog colour (r + 256 g + 65536 b), p0.w: how far each frame moves toward the open water it shows (0 to 1). Open water is where
 +// nothing was drawn, looked for over the upper two thirds of the picture; a frame that shows none keeps the colour so far (looking down at
-+// the seabed changes nothing). The first colour: the open water, or the fog's colour when none shows yet.
++// the seabed changes nothing), and once there is a colour, a sample far from it is left out (an explosion or a glow drawn without depth).
++// The first colour: the open water, or the fog's colour when none shows yet.
 +void ps_waterprobe()
 +{
 +	ivec2 size = ivec2(p0.xy);
++	ivec2 corner = ivec2(0);
++	vec4 old = texelFetch(samp1, corner, 0);
++	float old_light = luma(old.rgb);
 +	vec3 sum = vec3(0.0);
 +	float found = 0.0;
 +	for (int j = 0; j < 6; j++)
@@ -2520,13 +2545,18 @@ index 0000000..d5b8386
 +			ivec2 px = clamp(ivec2(at * p0.xy), ivec2(1), size - 1);
 +			if (texelFetch(samp0, px, 0).r <= 0.0)
 +			{
-+				sum += texelFetch(samp1, px, 0).rgb;
-+				found += 1.0;
++				vec3 c = texelFetch(samp1, px, 0).rgb;
++				// once there is a colour, only what is near it counts: an explosion, a flash or a glow drawn without depth is not water
++				float l = luma(c);
++				bool near_old = old.a < 0.5 || (l < old_light * 1.35 + 0.02 && l > old_light * 0.7 - 0.02 && length(c - old.rgb) < 0.12 + old_light * 0.3);
++				if (near_old)
++				{
++					sum += c;
++					found += 1.0;
++				}
 +			}
 +		}
 +	}
-+	ivec2 corner = ivec2(0);
-+	vec4 old = texelFetch(samp1, corner, 0);
 +	vec3 seen = found > 0.0 ? sum / found : fog_from(p0.z);
 +	vec3 c;
 +	if (old.a < 0.5)
@@ -3157,7 +3187,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..6c1edda 100644
+index 98483f2..8682882 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -3202,7 +3232,7 @@ index 98483f2..6c1edda 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +108,1529 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +108,1550 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3478,6 +3508,7 @@ index 98483f2..6c1edda 100644
 +			std::vector<float> height; // what the map holds
 +			std::vector<float> frame;  // the heights drawn this frame
 +			std::vector<u32> stamp;    // the map's frame each cell was last drawn into
++			std::vector<u8> lower;     // how many frames in a row a cell has come out lower than it holds
 +			std::vector<u32> dirty; // for each row of cells (not of the window), which 32nds of it changed since the last upload (a bit each)
 +			u32 serial = 0;
 +			int n = 0, gx = 0, gy = 0;
@@ -3819,6 +3850,7 @@ index 98483f2..6c1edda 100644
 +	//   or loses its height when nothing was drawn there (what stood there is gone or moved);
 +	// - a cell whose height lay off the picture keeps it, raised by the frame's: the game does not draw what is off the picture, but its
 +	//   shadow can still fall on the picture (looking down, the tops of buildings beside the sub);
++	// - a cell goes lower or empty only after two frames in a row that say so (the edges of tall things hold still);
 +	// - a change of less than a unit is no change (the map stays as it was, steady, and nothing goes up to the GPU for it).
 +	// It is drawn on a thread of its own while the frame goes on, and used from the next frame (it is fixed in the world, so only a moving
 +	// thing's shadow is a frame behind).
@@ -3836,6 +3868,7 @@ index 98483f2..6c1edda 100644
 +			m.height.assign(cells, kNoHeight);
 +			m.frame.assign(cells, kNoHeight);
 +			m.stamp.assign(cells, 0);
++			m.lower.assign(cells, 0);
 +			m.n = n;
 +			m.texel = texel;
 +			mark_all();
@@ -3872,6 +3905,8 @@ index 98483f2..6c1edda 100644
 +		}
 +		m.gx = gx;
 +		m.gy = gy;
++		if (m.lower.size() != cells)
++			m.lower.assign(cells, 0);
 +		const u32 frame = ++m.serial;
 +		float* const height = m.height.data();
 +		float* const drawn = m.frame.data();
@@ -3905,6 +3940,7 @@ index 98483f2..6c1edda 100644
 +				float* const hrow = height + static_cast<size_t>(row) * n;
 +				const float* const drow = drawn + static_cast<size_t>(row) * n;
 +				const u32* const srow = stamp + static_cast<size_t>(row) * n;
++				u8* const lrow = m.lower.data() + static_cast<size_t>(row) * n;
 +				const float v = (static_cast<float>(gy + y) + 0.5f) * texel - view.off[1];
 +				float base[3], du[3], dh[3];
 +				for (int k = 0; k < 3; k++)
@@ -3956,7 +3992,22 @@ index 98483f2..6c1edda 100644
 +						else
 +							continue;
 +						if (result > kNoHeight && std::fabs(result - old) < kSteady)
++						{
++							lrow[cell] = 0;
 +							continue;
++						}
++						// a cell goes lower (or empty) only when it has come out lower two frames in a row: the edge of a tall thing,
++						// covered in one frame and not the next as its corners shift by a fraction of a pixel, would make its shadow's
++						// edge crawl back and forth; a thing that has really gone is gone a frame later
++						if (result < old)
++						{
++							if (lrow[cell] < 1)
++							{
++								lrow[cell]++;
++								continue;
++							}
++						}
++						lrow[cell] = 0;
 +					}
 +					local[kind]++;
 +					hrow[cell] = result;
@@ -4732,7 +4783,7 @@ index 98483f2..6c1edda 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6664,119 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6685,119 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  

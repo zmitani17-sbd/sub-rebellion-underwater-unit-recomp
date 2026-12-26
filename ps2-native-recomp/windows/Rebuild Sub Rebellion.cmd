@@ -1,5 +1,5 @@
 @echo off
-rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, caustics, absorption, murk, shimmer, bloom and light from explosions, shadow maps (steadier: the sub's own shadow fresh each frame, worked out at the lighting's size) and the water of each place. Saves are kept.
+rem Builds Sub Rebellion again with the seabed fix, 21:9, maximum draw distance, sharper text, an unstretched HUD, camera options, texture filtering, ambient occlusion, shadows, light shafts, surface reflections, sun glints, water colour, caustics, absorption, murk, shimmer, bloom, shadow maps (steadier: the sub's own shadow fresh each frame, worked out at the lighting's size) the water of each place and a farther sonar ping (PS2_SONAR_RANGE). Shots and blasts no longer light the scene. Saves are kept.
 setlocal
 cd /d "%~dp0"
 if not exist "tools\portable\env.ps1" (
@@ -43,6 +43,8 @@ findstr /c:"m_z_top" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSTextureCache.h" >nul || s
 findstr /c:"fog_draws" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
 findstr /c:"LiveSwitches" "pcsx2-gs\pcsx2\GS\Renderers\HW\GSRendererHW.cpp" >nul || set "MISSING=1"
 findstr /c:"PS2_SWITCH_FILE" "host\main.cpp" >nul || set "MISSING=1"
+findstr /c:"sonar_live" "runtime\src\system.cpp" >nul || set "MISSING=1"
+findstr /c:"sonar_live" "scripts\scene_hook.py" >nul || set "MISSING=1"
 if defined MISSING (
   echo The changes are not in this folder any more, probably because the app updated itself. Tell Claude.
   pause

@@ -7,20 +7,10 @@ proj 268da0
 screen 268e20
 # CFM_GetLightDirection(1): the field's main light, the direction toward it (y points down in this game's world)
 light 230690
-# Lamps: Explosion_Draw (billboard: position +0x30, scale +0x40, colour bytes +0x50) and ExpTorpedo_Draw (the blast's sphere: position
-# +0x430, scale +0x440, no colour of its own). The scales run from about 0.1 to 1.3 as a blast grows; the reach is the scale times the
-# number after the colour, in the game's units (a torpedo's blast lights about 450 around it at its biggest). Their light is brightest
-# when they appear and fades (flash=, in frames: e^-(age / frames)); the sprites themselves stay up to a second (the smoke and the
-# growing sphere), and their light at full strength all that time, going out at once, made the picture lighter for a while after firing.
-lamp 11c390 30 40 50 300 flash=8
-lamp 11e640 430 440 0 450 1.0 0.62 0.32 flash=16
-# Shots and torpedoes in flight: CBLT_DrawFunction (shots), CTPD_DrawFunction (torpedoes) and CSWTPD_DrawFunction0/1 (special
-# torpedoes); each has its matrix at +0x30 (position +0x60; +0x6c, the matrix's corner, reads 1). A small cool light travels with each
-# (PS2_TORPEDO_GLOW, in percent; unset: none), once it is 60 units from the sub (not the torpedoes it carries).
-lamp 147c48 60 6c 0 140 0.55 0.8 1.0 PS2_TORPEDO_GLOW far=60
-lamp 14da80 60 6c 0 160 0.55 0.8 1.0 PS2_TORPEDO_GLOW far=60
-lamp 14edc0 60 6c 0 160 0.55 0.8 1.0 PS2_TORPEDO_GLOW far=60
-lamp 14eee0 60 6c 0 160 0.55 0.8 1.0 PS2_TORPEDO_GLOW far=60
+# The sonar ping: CSN_LiveFunction, its per-frame function (the object in a0); PS2_SONAR_RANGE (percent) makes it reach farther.
+sonar 165178
+# (The lamp lines are gone: blasts, shots and torpedoes no longer light the scene. With them every shot made the buildings, the
+# hull and the surface's mirror blink.)
 # CXG_BboxCheck, the game's test of a model's box against the view, from the four places that draw the scene's models: with the shadow
 # map and VU1's guard band (PS2_SHADOW_MAP, PS2_VU1_GUARD_BAND) a model as far beyond the view's sides as the band is drawn too, so its
 # triangles reach the GS (which keeps them off the picture) and the shadow map. The 3 is only a placeholder: the band sets the width.

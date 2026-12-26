@@ -29,7 +29,7 @@ $OriginalLines = [System.IO.File]::ReadAllLines($SwitchFile)
 # The lighting switches the tester manages, at their stable values (all of them change live in the game except PS2_VU1_GUARD_BAND)
 $Stable = [ordered]@{
     PS2_AO = '50'; PS2_AO_RADIUS = '6'; PS2_SHADOWS = '0'; PS2_GODRAYS = '0'; PS2_GODRAY_STREAKS = '75'; PS2_GODRAY_DENSITY = '160'
-    PS2_REFLECTIONS = '50'; PS2_GLINTS = '0'; PS2_WATER_COLOUR = '50'; PS2_BLOOM = '30'; PS2_BLOOM_THRESHOLD = '80'; PS2_LAMPS = '0'
+    PS2_REFLECTIONS = '50'; PS2_GLINTS = '0'; PS2_WATER_COLOUR = '50'; PS2_BLOOM = '30'; PS2_BLOOM_THRESHOLD = '80'
     PS2_CAUSTICS = '0'; PS2_CAUSTICS_WORLD = '0'; PS2_ABSORPTION = '0'; PS2_MURK = '0'; PS2_MURK_DISTANCE = '2500'; PS2_SHIMMER = '0'
     PS2_REFLECTION_FILL = '0'; PS2_LENS = '0'; PS2_SHADOW_MAP = '0'; PS2_SHADOW_MAP_SIZE = '2048'; PS2_SHADOW_MAP_RANGE = '1600'
     PS2_SHADOW_SOFTNESS = '100'; PS2_SHADOW_PLAYER = '1'; PS2_WATER_STEADY = '1'; PS2_SUB_LIGHTS = '0'; PS2_SURFACE_WINDOW = '0'
@@ -57,7 +57,6 @@ $Steps = @(
     (Step 'Shimmer' ([ordered]@{ PS2_SHIMMER = '40' }) "A slight wobble of distant things, like heat haze.`r`nWatch for: a ghost outline or doubling around the sub or near objects."),
     (Step 'Surroundings in reflections' ([ordered]@{ PS2_REFLECTION_FILL = '80' }) "Reflections also show things that are off screen.`r`nWatch for: ghostly mirror images, reflections of things that are not there."),
     (Step "The sub's lamps glow" ([ordered]@{ PS2_SUB_LIGHTS = '140' }) "The sub's yellow lamps stay bright in dark places, with a glow.`r`nWatch for: yellow blobs on menus or the HUD (open the pause menu and the base menu), lamps flickering."),
-    (Step 'Blast lights' ([ordered]@{ PS2_LAMPS = '80' }) "Explosions and torpedoes light up their surroundings.`r`nWatch for: the whole picture flashing or changing hue when you fire, light that stays on after the blast."),
     (Step 'Shadows (screen-space)' ([ordered]@{ PS2_SHADOWS = '80' }) "Shadows worked out from the picture itself.`r`nWatch for: a grid or stripes in shadows, shadows that flicker at the edges of the screen."),
     (Step 'Shadow map' ([ordered]@{ PS2_SHADOWS = '80'; PS2_SHADOW_MAP = '100'; PS2_VU1_GUARD_BAND = '4' }) "Proper sun shadows from the game's own geometry, including the sub's own shadow.`r`nRESTART THE GAME for this step: part of it (PS2_VU1_GUARD_BAND) only takes effect at start.`r`nWatch for: stripes, shadows that move or vanish when you pan the camera, frame drops."),
     (Step 'Extra: sub headlights' ([ordered]@{ PS2_HEADLIGHTS = '60' }) "A beam of light from the sub's nose. Experimental, off in both sets.`r`nWatch for: a beam in the wrong place, flicker." $true),
@@ -74,7 +73,7 @@ $Effects = @(
     (Fx 'Reflections' 'PS2_REFLECTIONS' '50'), (Fx 'Sun highlights' 'PS2_GLINTS' '70'), (Fx 'Light ripples' 'PS2_CAUSTICS' '80'),
     (Fx 'Ripples on everything' 'PS2_CAUSTICS_WORLD' '35'), (Fx 'Light rays (added)' 'PS2_GODRAYS' '45'), (Fx 'Absorption' 'PS2_ABSORPTION' '40'),
     (Fx 'Murk' 'PS2_MURK' '25'), (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
-    (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Blast lights' 'PS2_LAMPS' '80'), (Fx 'Shadows (the map needs these too)' 'PS2_SHADOWS' '80'),
+    (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Shadows (the map needs these too)' 'PS2_SHADOWS' '80'),
     (Fx 'Shadow map' 'PS2_SHADOW_MAP' '100'), (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'), (Fx 'Extra: distant blur' 'PS2_DISTANCE_BLUR' '40'),
     (Fx 'Extra: window overhead' 'PS2_SURFACE_WINDOW' '60'), (Fx 'Extra: smoother edges' 'PS2_LIGHT_TEMPORAL' '60')
 )

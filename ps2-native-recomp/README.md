@@ -44,6 +44,9 @@ with the tools in `texture-pack/`.
 - The lighting's water tint dimmed for a frame whenever a shot or blast was drawn: it took the fog
   colour from the last draw, and those effects are drawn with black fog. It now takes the colour
   most of the scene uses.
+- Shots, torpedoes and blasts no longer light anything. Their lights (`PS2_LAMPS`, `PS2_TORPEDO_GLOW`)
+  made the buildings, the hull and the surface's mirror blink with every shot, so they are gone: the
+  `lamp` lines are out of `scene.txt` and the renderer no longer reads `PS2_LAMPS`.
 - The sub's lamp glow (`PS2_SUB_LIGHTS`) only counts lights in the 3D scene near the camera, not
   the yellow of a menu's highlight.
 - The lighting switches change while the game runs: the game watches `switches.txt` (the runner
@@ -86,7 +89,6 @@ leave the HUD alone.
 | `PS2_GLINTS` | The sun's highlights on hulls and nearby buildings, none in shadow |
 | `PS2_WATER_COLOUR` | Things deeper than you get darker, shallower ones brighter, distant ones toward the water's hue |
 | `PS2_BLOOM` | A soft glow around bright parts |
-| `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
 | `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
@@ -100,7 +102,6 @@ leave the HUD alone.
 | `PS2_SURFACE_WINDOW` | Looking up, the sky shows only within Snell's window straight above, its edge soft and bent by the waves (off by default) |
 | `PS2_HEADLIGHTS` | A cone of light from the sub's nose, placed from the player's own matrix (`scene.txt`'s `player` line), so it follows the sub even with the free-look camera (off by default) |
 | `PS2_DISTANCE_BLUR` | Far things a little blurred by the water (`PS2_DISTANCE_BLUR_START`; off by default) |
-| `PS2_TORPEDO_GLOW` | A small light that travels with each shot and torpedo once it has left the sub (off by default) |
 | `PS2_GODRAY_MAP` | Light shafts from the shadow map: each view ray is walked through the water at a quarter of the picture's size, and the map says where the sun gets through, so what is off the screen or behind the camera casts its shaft of shadow too; blurred, tinted and added (off by default) |
 | `PS2_LIGHT_TEMPORAL` | The lighting blended with the last frames', moved with the camera to where each point was then and held within what the current frame has around each pixel; the effects' noise then changes each frame and averages out (off by default) |
 | `PS2_SHADOW_NEAR` | A second, finer shadow map close to the camera (`PS2_SHADOW_NEAR_RANGE`), drawn over the far one inside its window and fading into it at its edge (off by default) |
@@ -139,6 +140,14 @@ What keeps the shadows steady:
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
 `REPORT.md` describes how it works.
+
+**Gameplay**
+- The sonar ping (cross) reaches farther: `PS2_SONAR_RANGE`, in percent (200 in `switches.txt`, 100 the
+  original, 25 to 400). The ping is a cone that travels 300 units a frame for 14 frames (7 in the cave
+  missions) and outlines the buildings and rocks it touches; a second sweep finds enemies out to 4000
+  units. On its first frame (`CSN_LiveFunction`, `scene.txt`'s `sonar` line) it is given that much
+  longer to live and that much more range, so both reach farther at the same speed. Needs a rebuild,
+  and takes effect at the next start.
 
 **HD textures**
 - All of the game's textures enlarged 4x and saved as BC7 DDS files with mipmaps. Light, glow and

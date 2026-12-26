@@ -3453,7 +3453,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..861945e 100644
+index 98483f2..ac5a29b 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,20 @@
@@ -3505,7 +3505,7 @@ index 98483f2..861945e 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +115,1959 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +115,1976 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3517,7 +3517,7 @@ index 98483f2..861945e 100644
 +//   PS2_GLINTS        the sun's highlights on nearby hulls where they face it
 +//   PS2_WATER_COLOUR  things deeper than the camera darker, shallower brighter, distant ones toward the water's hue
 +//   PS2_BLOOM         the glow of bright parts; PS2_BLOOM_THRESHOLD where it starts, in percent of full brightness (65 if not set)
-+//   PS2_LAMPS         light from explosions and other lamps the game draws (scene.txt "lamp") on what is near them and in the water
++//   (PS2_LAMPS, the light of blasts and torpedoes, is gone: with it every shot made the picture blink)
 +//   PS2_CAUSTICS      how fully the game's light ripples (and other bright spots) fade inside shadows
 +//   PS2_CAUSTICS_WORLD  a moving net of focused light, fixed in the world, on what faces the sun under the water
 +//   PS2_GODRAY_DENSITY  how many light-shaft columns per area, in percent (100 if not set: the waves' own size)
@@ -3662,7 +3662,9 @@ index 98483f2..861945e 100644
 +			s.water = EnvPercent("PS2_WATER_COLOUR", 0.0f);
 +			s.bloom = EnvPercent("PS2_BLOOM", 0.0f);
 +			s.bloom_threshold = EnvPercent("PS2_BLOOM_THRESHOLD", 0.65f);
-+			s.lamps = EnvPercent("PS2_LAMPS", 0.0f);
++			// shots, torpedoes and blasts no longer light anything (PS2_LAMPS is not read): every shot made the buildings, the hull and
++			// the surface's mirror blink
++			s.lamps = 0.0f;
 +			s.caustics = EnvPercent("PS2_CAUSTICS", 0.0f);
 +			s.caustics_world = EnvPercent("PS2_CAUSTICS_WORLD", 0.0f);
 +			s.ray_density = EnvNumber("PS2_GODRAY_DENSITY", 100.0f, 25.0f, 400.0f) / 100.0f;
@@ -5137,6 +5139,20 @@ index 98483f2..861945e 100644
 +	}
 +} // namespace
 +
++namespace
++{
++	bool s_smooth_clock = false;
++	double s_smooth_vsyncs = 0.0;
++} // namespace
++
++void GSSetSmoothClock(bool on, double vsyncs)
++{
++	s_smooth_clock = on;
++	s_smooth_vsyncs = vsyncs;
++	if (on)
++		s_scene.frames = static_cast<u32>(vsyncs);
++}
++
 +void GSSetSceneInfo(const float* data, u32 count)
 +{
 +	if (count < 52)
@@ -5461,11 +5477,12 @@ index 98483f2..861945e 100644
 +	s_ao = {};
 +	if (s_scene.age < 1000)
 +		s_scene.age++;
-+	s_scene.frames++;
++	if (!s_smooth_clock)
++		s_scene.frames++;
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7101,146 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7118,147 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5536,7 +5553,8 @@ index 98483f2..861945e 100644
 +			}
 +			const GSVector2i size = s_ao.rt->m_texture->GetSize();
 +			const float scale = s_ao.rt->m_scale;
-+			const float seconds = static_cast<float>(s_scene.frames % 36000u) / 60.0f;
++			const float seconds = s_smooth_clock ? static_cast<float>(std::fmod(s_smooth_vsyncs, 36000.0) / 60.0) :
++			                                       static_cast<float>(s_scene.frames % 36000u) / 60.0f;
 +			float p[32] = {};
 +			p[0] = sw.ao;
 +			p[1] = sw.ao_radius * scale;
@@ -5612,7 +5630,7 @@ index 98483f2..861945e 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7761,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +7779,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5639,7 +5657,7 @@ index 98483f2..861945e 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7894,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +7912,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5654,7 +5672,7 @@ index 98483f2..861945e 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12409,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12427,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -5664,10 +5682,10 @@ index 98483f2..861945e 100644
  			{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
 new file mode 100644
-index 0000000..adb34b1
+index 0000000..346d013
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,15 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -5679,6 +5697,10 @@ index 0000000..adb34b1
 +// projection and screen matrices (16 floats each, rows of four, points as rows: p' = p M), then the direction toward the sun in the
 +// game's world (4 floats). GSRendererHW.cpp keeps them for the lighting effects (PS2_SHADOWS, PS2_GODRAYS).
 +void GSSetSceneInfo(const float* data, u32 count);
++
++// ps2-native-recomp, PS2_SMOOTH (runtime gs/pcsx2/wire.cpp): while pictures in between are drawn, the lighting's clock is the console's
++// (its vertical blanks, with a fraction for a picture in between) and not one tick a drawing, so nothing it animates runs faster.
++void GSSetSmoothClock(bool on, double vsyncs);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h
 new file mode 100644
 index 0000000..2dd289a
@@ -6322,15 +6344,16 @@ index de8f71f..4528a3c 100644
          std::string body;
          const bool hop_here = hops_interp(pc);
 diff --git a/runtime/include/ps2/generated.hpp b/runtime/include/ps2/generated.hpp
-index 5134fe7..c35e5b3 100644
+index 5134fe7..04582b3 100644
 --- a/runtime/include/ps2/generated.hpp
 +++ b/runtime/include/ps2/generated.hpp
-@@ -14,6 +14,11 @@ namespace ps2 {
+@@ -14,6 +14,12 @@ namespace ps2 {
  extern const std::uint64_t *g_live_soft_epoch;
  #endif
  
 +void ui_added(Cpu &c);
 +void scene_drawn(Cpu &c);   // system.cpp: hands the camera and sun of the frame just drawn to the renderer; only a game with a scene.txt calls it
++void sonar_live(Cpu &c);   // system.cpp: the sonar ping's per-frame function (scene.txt "sonar"); PS2_SONAR_RANGE scales how far it reaches
 +bool cull_check(Cpu &c);   // system.cpp: a wider view test for the callers scene.txt "cull" names (PS2_SHADOW_MAP); true when it answered
 +void lamp_drawn(Cpu &c, int kind);   // system.cpp: something that gives light (scene.txt "lamp") is drawn this frame   // system.cpp: keeps the shape of 2D pictures in the wide picture; only a game with a ui.txt calls it
 +
@@ -6793,7 +6816,7 @@ index c5bc3bb..45411d6 100644
  enum class Role { Emulation, Vu, Render };
  
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index a79af89..0769052 100644
+index a79af89..eaae3b2 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -31,6 +31,7 @@
@@ -6896,7 +6919,7 @@ index a79af89..0769052 100644
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
  }
-@@ -1634,22 +1695,574 @@ bool load_patches(const std::string &path) {
+@@ -1634,22 +1695,601 @@ bool load_patches(const std::string &path) {
  }
  
  bool load_widescreen_patches(const std::string &path) {
@@ -6941,10 +6964,10 @@ index a79af89..0769052 100644
 +        }
          g_options.wide_patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
 +    }
-     std::fclose(f);
-     return true;
- }
- 
++    std::fclose(f);
++    return true;
++}
++
 +// ---- 2D pictures in the wide picture ------------------------------------------------------------------------------------------------
 +// A widened picture stretches everything the game draws in 2D. A game with a ui.txt gets that put right: the build calls ui_added() at the
 +// start of the function that takes the game's finished drawing packets (scripts/ui_hook.py), the return addresses on the stack tell which
@@ -7168,7 +7191,7 @@ index a79af89..0769052 100644
 +            }
 +        }
 +    }
-+    std::fclose(f);
+     std::fclose(f);
 +    if (!g_scene.view || !g_scene.proj || !g_scene.screen || !g_scene.light) g_scene = {};
 +    if (g_scene.view) load_water_lines(path);
 +    return g_scene.view != 0;
@@ -7317,7 +7340,34 @@ index a79af89..0769052 100644
 +        }
 +        if (own) ++kept;
 +    }
-+    return true;
+     return true;
+ }
+ 
++// The sonar ping (scene.txt "sonar", Sub Rebellion's CSN_LiveFunction, its object in a0): a cone that travels 300 units a frame from
++// the sub for a number of frames (+0x142, a byte: 14, or 7 in the cave missions) and draws the frames of the buildings and rocks it
++// touches; a second sweep finds enemies out to a range (+0x13c, 4000) at that range divided by the frames each frame (+0x134).
++// PS2_SONAR_RANGE (percent, 100 if not set, 25 to 400): on its first frame the ping lives that much longer and its range grows the
++// same, so both reach that much farther at the same speed.
++void sonar_live(Cpu &c) {
++    static const float scale = [] {
++        const char *value = std::getenv("PS2_SONAR_RANGE");
++        const float percent = value ? static_cast<float>(std::atof(value)) : 100.0f;
++        return percent > 0.0f ? std::clamp(percent / 100.0f, 0.25f, 4.0f) : 1.0f;
++    }();
++    if (scale == 1.0f) return;
++    const std::uint32_t object = c.r[4].w[0];
++    if (object < 0x100000u || object + 0x150u > 0x2000000u) return;
++    if (ld16(object + 0x140) != 0) return;   // its first frame only (the count of frames lived)
++    const std::uint32_t frames = ld8(object + 0x142);
++    const float range = word_float(object + 0x13c), step = word_float(object + 0x134);
++    if (frames == 0 || !(range > 0.0f && range < 1.0e6f) || !(step > 0.0f)) return;
++    const std::uint32_t longer = static_cast<std::uint32_t>(std::clamp(std::lround(static_cast<float>(frames) * scale), 1L, 255L));
++    st8(object + 0x142, static_cast<std::uint8_t>(longer));
++    st32(object + 0x13c, std::bit_cast<std::uint32_t>(step * static_cast<float>(longer)));
++    static const bool log = std::getenv("PS2_SONAR_LOG") != nullptr;
++    if (log)
++        std::fprintf(stderr, "[sonar] frame %llu, ping at %08x: %u frames (was %u), range %.0f (was %.0f)\n", static_cast<unsigned long long>(frame_count()),
++                     object, longer, frames, step * static_cast<float>(longer), range);
 +}
 +
 +void lamp_drawn(Cpu &c, int kind_index) {
@@ -7538,14 +7588,15 @@ index 4e0cace..f7a419d 100755
  echo "== [3/6] machine code to C++"
 diff --git a/scripts/scene_hook.py b/scripts/scene_hook.py
 new file mode 100644
-index 0000000..f15136c
+index 0000000..73119ef
 --- /dev/null
 +++ b/scripts/scene_hook.py
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,47 @@
 +# Adds the hooks that games/<name>/scene.txt names to a translated game (system.cpp):
 +#   h <function>         ps2::scene_drawn(): the frame's 3D scene is drawn
 +#   lamp <function> ...  ps2::lamp_drawn(): the function draws something that gives light (its object in a0)
 +#   cull <function> ...  ps2::cull_check(): the function is a view test; for the callers listed the runtime answers it instead
++#   sonar <function>     ps2::sonar_live(): the sonar ping's function for each frame (its object in a0); PS2_SONAR_RANGE scales its reach
 +import glob, re, sys
 +
 +listing, folder = sys.argv[1:3]
@@ -7563,6 +7614,8 @@ index 0000000..f15136c
 +        hooks.append((address, 'ps2::scene_drawn(c);', 'the camera and sun of each frame go to the renderer'))
 +    elif words[0] == 'cull':
 +        hooks.append((address, 'if (ps2::cull_check(c)) { c.pc = c.r[31].w[0]; return; }', 'a wider view test for the shadow map'))
++    elif words[0] == 'sonar':
++        hooks.append((address, 'ps2::sonar_live(c);', 'the sonar ping\'s reach (PS2_SONAR_RANGE)'))
 +    elif words[0] == 'lamp':
 +        hooks.append((address, 'ps2::lamp_drawn(c, %d);' % lamps, 'lamp %d' % lamps))
 +        lamps += 1

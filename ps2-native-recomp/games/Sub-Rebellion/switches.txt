@@ -1,7 +1,7 @@
 # STABLE SET: only what has run without trouble. On: the wide picture, sharp text, the HUD in shape, the HD textures, sharper
 # textures at an angle, films in 4:3, the camera a little farther back, gentle crease shading (ambient occlusion), the water's tint per
 # place, a soft glow on bright things and the surface's mirror seen from below. Off: the shadows (both kinds), light shafts, highlights,
-# caustics, blast lights, the sub's lamp glow, absorption, murk, shimmer and the widened culling. The full set, with everything as it
+# caustics, the sub's lamp glow, absorption, murk, shimmer and the widened culling. The full set, with everything as it
 # was, is switches-full.txt next to this file: copy it over this one to go back. Nothing needs rebuilding to switch between them.
 
 # Sub Rebellion: 21:9 picture (3440x1440). F1, Widescreen switches between this and the 4:3 original.
@@ -34,8 +34,6 @@ PS2_WATER_COLOUR=50
 # A soft glow around bright parts (light beams, the surface, explosions). PS2_BLOOM_THRESHOLD: where it starts, in percent of full brightness.
 PS2_BLOOM=30
 PS2_BLOOM_THRESHOLD=80
-# Light from explosions and torpedo blasts on the seabed, buildings and the sub, and a glow in the water around them.
-PS2_LAMPS=0
 # Light ripples on the seabed fade inside shadows (the light that makes them cannot reach there); percent of how fully.
 PS2_CAUSTICS=0
 # Water (under the surface only). Each mission's sea is matched in scene.txt where the game says where it is (Bermuda clear and deep
@@ -90,8 +88,6 @@ PS2_SURFACE_WINDOW=0
 PS2_HEADLIGHTS=0
 # Far things a little blurred by the water, starting at PS2_DISTANCE_BLUR_START (game units). Try 60.
 PS2_DISTANCE_BLUR=0
-# A small cool light that travels with each shot and torpedo once it has left the sub. Try 100 (up to 300 for a stronger glow).
-PS2_TORPEDO_GLOW=0
 # Light shafts from the shadow map: each view ray is followed through the water and the map says where the sun gets through, so
 # buildings off the screen or behind you cast their shafts of shadow too (in place of the shafts worked out on the screen). Try 100.
 PS2_GODRAY_MAP=0
@@ -114,3 +110,6 @@ PS2_CAMERA_FOV=1
 PS2_CAMERA_BACK=1.4
 # The lighting shaders are read from this folder rather than from the built game, so a fix to them works without a rebuild.
 PS2_GS_SHADER_DIR=C:\path\to\ps2-native-recomp\pcsx2-gs\bin\resources
+# The sonar ping (cross / A) reaches this much farther, in percent: the buildings and rocks it outlines in green and the enemies it
+# finds, at the same speed (the ping just lasts longer). 100 = the original reach. Takes effect at the next start.
+PS2_SONAR_RANGE=200

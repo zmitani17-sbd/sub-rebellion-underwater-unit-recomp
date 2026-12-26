@@ -92,10 +92,10 @@ index 735efdf..ac44136 100644
          return false;
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..73cf03c
+index 0000000..d35e263
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1454 @@
+@@ -0,0 +1,1461 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -747,9 +747,9 @@ index 0000000..73cf03c
 +}
 +
 +// ps_bright: samp0 a picture; p0: one of its pixels (x, y), the brightness where the glow starts (0 to 1), its gain; p1.xy: how many of
-+// its pixels one output pixel covers; p1.z: how much the sub's lamps glow (PS2_SUB_LIGHTS: small, strongly yellow to orange lights,
-+// however dark the picture around them). Takes a grid of samples over that footprint, so nothing bright falls between them. With a
-+// start of 0 and a gain of 1 it only makes the picture smaller.
++// its pixels one output pixel covers; p1.z with a start over 1: the sub's lamps alone, at that gain (PS2_SUB_LIGHTS: small, strongly
++// yellow to orange lights, however dark the picture around them). Takes a grid of samples over that footprint, so nothing bright falls
++// between them. With a start of 0 and a gain of 1 it only makes the picture smaller.
 +float4 ps_bright(PS_INPUT input) : SV_Target0
 +{
 +	g_tex = input.t;
@@ -757,6 +757,25 @@ index 0000000..73cf03c
 +	float4 o_col0 = (float4)0;
 +	float2 footprint = p0.xy * p1.xy;
 +	float3 sum = ((float3)(0.0));
++	if (p1.z > 0.0 && p0.z > 1.5)
++	{
++		// the sub's lamps alone (nothing else is bright enough): a finer grid, so a thin lamp is caught the same way wherever it falls
++		// (a lamp moving across a coarse grid would twinkle)
++		[loop] for (int y = 0; y < 8; y++)
++		{
++			[loop] for (int x = 0; x < 8; x++)
++			{
++				float2 uv = g_tex + (float2(float(x), float(y)) - 3.5) * footprint * 0.125;
++				float3 c = Texture.SampleLevel(Sampler, uv, 0).rgb;
++				float t = max(c.r, max(c.g, c.b));
++				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
++				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
++					sum += c / max(t, 1.0e-4) * (smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t) * p1.z);
++			}
++		}
++		o_col0 = float4(sum / 64.0, 1.0);
++		return o_col0;
++	}
 +	[loop] for (int y = 0; y < 4; y++)
 +	{
 +		[loop] for (int x = 0; x < 4; x++)
@@ -764,19 +783,7 @@ index 0000000..73cf03c
 +			float2 uv = g_tex + (float2(float(x), float(y)) - 1.5) * footprint * 0.25;
 +			float3 c = Texture.SampleLevel(Sampler, uv, 0).rgb;
 +			float l = luma(c);
-+			float part_bright = max(l - p0.z, 0.0) / max(l, 1.0e-4);
-+			if (p1.z > 0.0)
-+			{
-+				// a lamp glows in its own hue at full strength, however dim it is drawn
-+				float t = max(c.r, max(c.g, c.b));
-+				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
-+				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
-+				{
-+					float lamp = smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t);
-+					sum += c / max(t, 1.0e-4) * (lamp * p1.z / max(p0.w, 1.0e-4));
-+				}
-+			}
-+			sum += c * part_bright;
++			sum += c * (max(l - p0.z, 0.0) / max(l, 1.0e-4));
 +		}
 +	}
 +	o_col0 = float4(sum / 16.0 * p0.w, 1.0);
@@ -1552,10 +1559,10 @@ index 0000000..73cf03c
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..94a71d5
+index 0000000..6d3cece
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1417 @@
+@@ -0,0 +1,1424 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2221,13 +2228,32 @@ index 0000000..94a71d5
 +}
 +
 +// ps_bright: samp0 a picture; p0: one of its pixels (x, y), the brightness where the glow starts (0 to 1), its gain; p1.xy: how many of
-+// its pixels one output pixel covers; p1.z: how much the sub's lamps glow (PS2_SUB_LIGHTS: small, strongly yellow to orange lights,
-+// however dark the picture around them). Takes a grid of samples over that footprint, so nothing bright falls between them. With a
-+// start of 0 and a gain of 1 it only makes the picture smaller.
++// its pixels one output pixel covers; p1.z with a start over 1: the sub's lamps alone, at that gain (PS2_SUB_LIGHTS: small, strongly
++// yellow to orange lights, however dark the picture around them). Takes a grid of samples over that footprint, so nothing bright falls
++// between them. With a start of 0 and a gain of 1 it only makes the picture smaller.
 +void ps_bright()
 +{
 +	vec2 footprint = p0.xy * p1.xy;
 +	vec3 sum = vec3(0.0);
++	if (p1.z > 0.0 && p0.z > 1.5)
++	{
++		// the sub's lamps alone (nothing else is bright enough): a finer grid, so a thin lamp is caught the same way wherever it falls
++		// (a lamp moving across a coarse grid would twinkle)
++		for (int y = 0; y < 8; y++)
++		{
++			for (int x = 0; x < 8; x++)
++			{
++				vec2 uv = v_tex + (vec2(float(x), float(y)) - 3.5) * footprint * 0.125;
++				vec3 c = textureLod(samp0, uv, 0.0).rgb;
++				float t = max(c.r, max(c.g, c.b));
++				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
++				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
++					sum += c / max(t, 1.0e-4) * (smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t) * p1.z);
++			}
++		}
++		o_col0 = vec4(sum / 64.0, 1.0);
++		return;
++	}
 +	for (int y = 0; y < 4; y++)
 +	{
 +		for (int x = 0; x < 4; x++)
@@ -2235,19 +2261,7 @@ index 0000000..94a71d5
 +			vec2 uv = v_tex + (vec2(float(x), float(y)) - 1.5) * footprint * 0.25;
 +			vec3 c = textureLod(samp0, uv, 0.0).rgb;
 +			float l = luma(c);
-+			float part_bright = max(l - p0.z, 0.0) / max(l, 1.0e-4);
-+			if (p1.z > 0.0)
-+			{
-+				// a lamp glows in its own hue at full strength, however dim it is drawn
-+				float t = max(c.r, max(c.g, c.b));
-+				float sat = (t - min(c.r, min(c.g, c.b))) / max(t, 1.0e-4);
-+				if (c.r >= c.g * 0.95 && c.g >= c.r * 0.45 && c.b < c.g * 0.6)
-+				{
-+					float lamp = smoothstep(0.6, 0.8, sat) * smoothstep(0.08, 0.2, t);
-+					sum += c / max(t, 1.0e-4) * (lamp * p1.z / max(p0.w, 1.0e-4));
-+				}
-+			}
-+			sum += c * part_bright;
++			sum += c * (max(l - p0.z, 0.0) / max(l, 1.0e-4));
 +		}
 +	}
 +	o_col0 = vec4(sum / 16.0 * p0.w, 1.0);
@@ -3407,7 +3421,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..7076a2c 100644
+index 98483f2..d6ba4f2 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,13 @@
@@ -5053,7 +5067,7 @@ index 98483f2..7076a2c 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +6735,124 @@ void GSRendererHW::Draw()
+@@ -5130,6 +6735,133 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5090,16 +5104,25 @@ index 98483f2..7076a2c 100644
 +			}
 +		}
 +		// a frame the game set its camera for is lit however few things it draws (looking down at the seabed or up at the surface);
-+		// otherwise (menus) only a picture of many 3D draws is. It is lit before the first 2D draw onto the picture: a sprite, a draw
-+		// reading the picture, or triangles drawn with no depth test (the radar's disc: looking up, it could come before any sprite and
-+		// then the lighting went over it)
++		// otherwise (menus) only a picture of many 3D draws is. It is lit before the first 2D draw onto the picture: a sprite or
++		// triangles drawn with no depth test (the game's full-screen pass after the 3D, the radar's disc, the HUD), or a draw reading the
++		// picture with no depth test. Sprites drawn with a depth test are part of the 3D: shots, blasts, bubbles (a shot drawn early in
++		// the scene lit it there, and all the 3D drawn after the shot went without light, shadow or murk: a lighter picture while firing)
 +		else if (!s_ao.done && s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u) &&
-+				 ((rt && rt == s_ao.rt && m_vt.m_primclass == GS_SPRITE_CLASS) || (src && src->m_from_target == s_ao.rt) ||
-+					 (rt && rt == s_ao.rt && m_vt.m_primclass == GS_TRIANGLE_CLASS &&
-+						 (!m_cached_ctx.TEST.ZTE || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS))) &&
++				 (!m_cached_ctx.TEST.ZTE || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS) &&
++				 ((rt && rt == s_ao.rt && (m_vt.m_primclass == GS_SPRITE_CLASS || m_vt.m_primclass == GS_TRIANGLE_CLASS)) ||
++					 (src && src->m_from_target == s_ao.rt)) &&
 +				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
 +		{
 +			const LightSwitches& sw = Switches();
++			{
++				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
++				if (trace)
++					std::fprintf(stderr, "[light] lit at a draw: %s, depth test %s, from the picture %d\n",
++						m_vt.m_primclass == GS_SPRITE_CLASS ? "sprite" : (m_vt.m_primclass == GS_TRIANGLE_CLASS ? "triangles" : "other"),
++						!m_cached_ctx.TEST.ZTE ? "off" : (m_cached_ctx.TEST.ZTST == ZTST_ALWAYS ? "always" : (m_cached_ctx.TEST.ZTST == ZTST_GEQUAL ? "gequal" : "greater")),
++						src && src->m_from_target == s_ao.rt ? 1 : 0);
++			}
 +			const GSVector2i size = s_ao.rt->m_texture->GetSize();
 +			const float scale = s_ao.rt->m_scale;
 +			const float seconds = static_cast<float>(s_scene.frames % 36000u) / 60.0f;

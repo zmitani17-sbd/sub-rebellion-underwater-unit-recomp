@@ -72,6 +72,9 @@ PS2_SHADOW_PLAYER=1
 # The water's own colour (used by PS2_ABSORPTION and PS2_MURK) kept steady and changed only slowly toward the open water you see, so
 # looking down at the seabed no longer shifts the colours. 0 = worked out again every frame as before.
 PS2_WATER_STEADY=1
+# The sub's own yellow lamps at full brightness through any shadow, crease or murk, with a glow of their own, so they show in the
+# darkest places. 100 = full, up to 160 for more glow, 0 = lit like everything else.
+PS2_SUB_LIGHTS=140
 # New, not tried yet: each is off (0) until you turn it on; the number after "try" is a good start.
 # The bright window overhead: looking up from under the water, the sky shows only within a circle straight above you (Snell's window),
 # its edge soft and bent by the waves. Try 100.

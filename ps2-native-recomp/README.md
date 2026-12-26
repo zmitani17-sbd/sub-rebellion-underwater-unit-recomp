@@ -149,8 +149,14 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
 - Where a vertex was: the game's camera for the world (the GS's X, Y and Z put back in the world by
   the picture's camera and out again by the one before), the player's own matrix for the player's
   sub, and the shape found the same in the picture before for whatever moves by itself (enemies,
-  shots, the HUD's marks). A corner the game's clipper made (on the near plane, or far off the
-  screen) stays where it is: it sits on the plane from picture to picture, not on the world.
+  shots). A corner the game's clipper made (on the near plane, or far off the screen) stays where it
+  is: it sits on the plane from picture to picture, not on the world. A corner on the picture's edge
+  keeps its place across the edge, so turning leaves no gap there.
+- Only the game's 3D picture (packed vertices from its vector unit) moves. What the main CPU writes as
+  registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
+  60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
+  is too far to follow (a cut, a sudden turn) is shown as it is.
+- After a schedule with a drawing too late, the next has one drawing fewer; it climbs back slowly.
 - Only while the game shows a new picture every second refresh, and only as many pictures in between
   as the card has time for (none when it has not). Menus, films and loading run as before.
 - Pictures are shown from the buffer the game draws into, so the real picture comes a refresh earlier

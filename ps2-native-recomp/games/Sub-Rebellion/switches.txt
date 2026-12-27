@@ -115,7 +115,10 @@ PS2_GS_SHADER_DIR=C:\path\to\ps2-native-recomp\pcsx2-gs\bin\resources
 PS2_SONAR_RANGE=200
 # Smooth motion: the game still runs at 30 pictures a second, and the renderer draws the pictures in between from where everything
 # was moving, so turning and moving look like 60 to 300 frames a second. A number from 60 to 300, best your monitor's refresh rate (for
-# example 120, 144 or 165); 0 = off, as the game draws it. Menus, films and anything not running at a steady 30 are shown as they are.
-# When the card has no time for them, fewer pictures in between are drawn, or none. Experimental. Takes effect at the next start;
+# example 120, 144 or 165; for your 160 Hz monitor, 160); 0 = off, as the game draws it. Menus, films and anything not running at a steady 30 are shown as they are.
+# Each drawing lands just after one of the screen's refreshes and shows the motion as of that moment; when the card has no time for every
+# refresh, it draws on every second or third one (80 or 53 a second at 160), or none. Experimental. Takes effect at the next start;
 # PS2_SMOOTH_LOG=1 writes how it goes to the log every 10 seconds.
 PS2_SMOOTH=0
+# How smooth motion is doing, written to the log every 10 seconds (pictures a second, time per picture). 0 = quiet.
+PS2_SMOOTH_LOG=1

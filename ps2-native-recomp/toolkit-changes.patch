@@ -6733,7 +6733,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..0e79eed 100644
+index 375ba70..fdec3ea 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6744,7 +6744,14 @@ index 375ba70..0e79eed 100644
  #include "PerformanceMetrics.h"
  #include "SaveState.h"
  #include "VMManager.h"
-@@ -30,6 +31,9 @@
+@@ -24,12 +25,16 @@
+ #include "common/StringUtil.h"
+ #ifdef _WIN32
+ #include "common/RedtapeWindows.h"
++#include <dwmapi.h>
+ #else
+ #include <sys/mman.h>
+ #endif
  
  #include <algorithm>
  #include <bit>
@@ -6754,7 +6761,7 @@ index 375ba70..0e79eed 100644
  #include <cstdlib>
  #include <cstring>
  
-@@ -494,13 +498,23 @@ void switch_pack(bool on)
+@@ -494,13 +499,23 @@ void switch_pack(bool on)
  	GSUpdateConfig(next);
  }
  
@@ -6779,7 +6786,7 @@ index 375ba70..0e79eed 100644
  	EmuConfig.CurrentAspectRatio = EmuConfig.GS.AspectRatio; // the one the present reads
  	EmuConfig.GS.FXAA = false;
  	// PS2_NO_DEINTERLACE (as for the other renderers): each field as it is, without the half-height field's offset of one line on
-@@ -512,6 +526,14 @@ bool open(const BackendOptions& options)
+@@ -512,6 +527,14 @@ bool open(const BackendOptions& options)
  	const std::string pack = pack_folder();
  	GSTextureReplacements::SetExplicitDirectory(pack);
  	EmuConfig.GS.LoadTextureReplacements = !pack.empty();
@@ -6794,7 +6801,7 @@ index 375ba70..0e79eed 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +621,1247 @@ struct Guard
+@@ -599,10 +622,1454 @@ struct Guard
  };
  Guard g_guard;
  
@@ -6911,6 +6918,125 @@ index 375ba70..0e79eed 100644
 +	u32 g_k_hold = 0;         // schedules to go before the cap may climb again (two seconds after it came down)
 +	u32 g_sched_late = 0;     // drawings too late in this schedule
 +	std::chrono::steady_clock::time_point g_last_start;   // when the last schedule began (its cadence, for the next)
++	// by the clock (not for tests): drawings come on a grid at the screen's rate, or a half or a third of it when the card has no time for
++	// every refresh, across the game's frames; each drawing is as far along as its time says
++	int g_div = 1;                                        // the grid's step in refreshes of PS2_SMOOTH (1, 2, 3)
++	std::chrono::steady_clock::time_point g_grid;         // the next drawing's time
++	bool g_grid_ok = false;
++	double g_tick_ms = 33.37;                             // the game's frame (two refreshes), for the schedule running
++	double g_last_t = 0.0;                                // how far along the last drawing of the schedule running was
++	u64 g_win_slots = 0, g_win_missed = 0;                // this window's drawings due, and those late or cut short
++	std::chrono::steady_clock::time_point g_win_start, g_div_hold;
++
++	// the screen's refreshes as the desktop compositor gives them (Windows): the time of one and their spacing, asked again every half
++	// second. False where it is not known
++	bool screen_timing(std::chrono::steady_clock::time_point& vblank, double& period)
++	{
++#ifdef _WIN32
++		using Fn = HRESULT(WINAPI*)(HWND, DWM_TIMING_INFO*);
++		static const Fn fn = [] {
++			HMODULE m = LoadLibraryW(L"dwmapi.dll");
++			return m ? reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(m, "DwmGetCompositionTimingInfo"))) : nullptr;
++		}();
++		if (!fn)
++			return false;
++		DWM_TIMING_INFO info{};
++		info.cbSize = sizeof(info);
++		if (FAILED(fn(nullptr, &info)) || info.qpcRefreshPeriod == 0)
++			return false;
++		LARGE_INTEGER freq, qpc;
++		QueryPerformanceFrequency(&freq);
++		QueryPerformanceCounter(&qpc);
++		const auto now = std::chrono::steady_clock::now();
++		period = 1000.0 * static_cast<double>(info.qpcRefreshPeriod) / static_cast<double>(freq.QuadPart);
++		const double ago = 1000.0 * static_cast<double>(qpc.QuadPart - static_cast<LONGLONG>(info.qpcVBlank)) / static_cast<double>(freq.QuadPart);
++		if (!(period > 2.0 && period < 40.0) || !(ago > -100.0 && ago < 2000.0))
++			return false;
++		vblank = now - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(ago));
++		return true;
++#else
++		(void)vblank;
++		(void)period;
++		return false;
++#endif
++	}
++
++	struct ScreenClock
++	{
++		bool ok = false;
++		double period = 0.0;
++		std::chrono::steady_clock::time_point vblank, asked;
++	} g_screen;
++
++	void ask_screen()
++	{
++		const auto now = std::chrono::steady_clock::now();
++		if (g_screen.asked.time_since_epoch().count() != 0 && now - g_screen.asked < std::chrono::milliseconds(500))
++			return;
++		g_screen.asked = now;
++		g_screen.ok = screen_timing(g_screen.vblank, g_screen.period);
++	}
++
++	// the grid's step: whole refreshes of the screen when PS2_SMOOTH is its rate (its own spacing, to the microsecond), else PS2_SMOOTH's
++	double period_ms()
++	{
++		const double asked = 1000.0 / std::max(1, g_target);
++		if (g_screen.ok && std::fabs(g_screen.period - asked) < 0.03 * asked)
++			return g_div * g_screen.period;
++		return g_div * asked;
++	}
++
++	// locked to the screen: each drawing a little after a refresh (all of the refresh to be drawn in, and far from the next one, so a late
++	// few hundred microseconds never pushes it a refresh on); nudged a quarter of the way each time
++	void lock_to_screen()
++	{
++		ask_screen();
++		const double p = period_ms();
++		if (!g_screen.ok)
++			return;
++		const double d = g_screen.period;
++		const double ratio = p / d;
++		if (ratio < 0.95 || std::fabs(ratio - std::round(ratio)) > 0.05)
++			return;
++		double phase = std::fmod(std::chrono::duration<double, std::milli>(g_grid - g_screen.vblank).count() - 0.1 * d, d);
++		if (phase < 0.0)
++			phase += d;
++		if (phase > 0.5 * d)
++			phase -= d;
++		g_grid -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(0.25 * phase));
++	}
++
++	// fewer drawings (a half, a third of the screen's refreshes) when they come late or are cut short, more again when all is well for a
++	// while: steps of whole refreshes, so each drawing stays on screen as long as the others
++	void adapt_rate(bool missed)
++	{
++		using clock = std::chrono::steady_clock;
++		const auto now = clock::now();
++		if (g_win_start.time_since_epoch().count() == 0)
++			g_win_start = now;
++		g_win_slots++;
++		if (missed)
++			g_win_missed++;
++		const double cost_share = g_cost_ms / period_ms();
++		if (g_div < 3 && (cost_share > 0.9 || (g_win_slots >= 20 && g_win_missed * 50 > g_win_slots)))
++		{
++			g_div++;
++			g_div_hold = now + std::chrono::seconds(4);
++			g_win_slots = g_win_missed = 0;
++			g_win_start = now;
++			return;
++		}
++		if (now - g_win_start < std::chrono::seconds(2))
++			return;
++		// a whole window without a miss, and the card with time to spare at the faster rate: one step faster
++		if (g_div > 1 && now >= g_div_hold && g_win_missed == 0 && g_cost_ms < 0.6 * 1000.0 * (g_div - 1) / std::max(1, g_target))
++		{
++			g_div--;
++			g_div_hold = now + std::chrono::seconds(4);
++		}
++		g_win_slots = g_win_missed = 0;
++		g_win_start = now;
++	}
 +
 +	void cap_down(int k)
 +	{
@@ -7778,9 +7904,9 @@ index 375ba70..0e79eed 100644
 +		if (s < 10.0)
 +			return;
 +		std::fprintf(stderr, "[smooth] %.0f pictures a second (%llu of the game's, %.1f drawings each on average), %.0f %% of the vertices matched, "
-+			"%llu drawings late and left out, %llu cut short by the next picture, %llu jumps shown as they are, %.2f ms a drawing, at most %.0f drawings\n", static_cast<double>(g_log_presents) / s, static_cast<unsigned long long>(g_log_ticks),
++			"%llu drawings late and left out, %llu cut short by the next picture, %llu jumps shown as they are, %.2f ms a drawing, drawing every %.2f ms%s\n", static_cast<double>(g_log_presents) / s, static_cast<unsigned long long>(g_log_ticks),
 +			g_log_ticks ? static_cast<double>(g_log_k) / static_cast<double>(g_log_ticks) : 0.0,
-+			g_log_verts ? 100.0 * static_cast<double>(g_log_matched) / static_cast<double>(g_log_verts) : 0.0, static_cast<unsigned long long>(g_log_late), static_cast<unsigned long long>(g_log_cut), static_cast<unsigned long long>(g_log_jumps), g_cost_ms, std::floor(g_k_cap));
++			g_log_verts ? 100.0 * static_cast<double>(g_log_matched) / static_cast<double>(g_log_verts) : 0.0, static_cast<unsigned long long>(g_log_late), static_cast<unsigned long long>(g_log_cut), static_cast<unsigned long long>(g_log_jumps), g_cost_ms, period_ms(), g_screen.ok ? " (locked to the screen's refresh)" : "");
 +		g_log_presents = g_log_ticks = g_log_matched = g_log_verts = g_log_late = g_log_k = g_log_jumps = g_log_cut = 0;
 +		g_log_at = now;
 +	}
@@ -7826,7 +7952,17 @@ index 375ba70..0e79eed 100644
 +		const bool thirty = gap == 2 && g_last_gap == 2;
 +		g_last_gap = gap;
 +		g_last_content = g_vsyncs;
-+		if (g_running)
++		if (g_running && g_step_ms > 0.0)
++		{
++			// by the clock the held picture's schedule ends here, as the next picture starts: its last drawing was nearly the picture as it
++			// is, which the next picture's drawing follows on from (the GS's registers are the same; only where the vertices are differs a
++			// little). When it was not near the end, the picture as it is first
++			if (!g_real_done && g_last_t < 0.75)
++				replay(g_held, 1.0f);
++			g_running = false;
++			keep_as_previous(g_held);
++		}
++		else if (g_running)
 +		{
 +			// a new picture before the last one's schedule ended: it is drawn as it is first, and the next schedules have fewer drawings
 +			if (!g_real_done)
@@ -7834,6 +7970,7 @@ index 375ba70..0e79eed 100644
 +			if (g_k > 1)
 +				cap_down(g_k);
 +			g_log_cut++;
++			adapt_rate(true);
 +			g_running = false;
 +			keep_as_previous(g_held);
 +		}
@@ -7872,10 +8009,13 @@ index 375ba70..0e79eed 100644
 +		const double tick_ms = 2.0 * g_vsync_ms;
 +		int k = static_cast<int>(std::lround(g_target * tick_ms / 1000.0));
 +		static const bool all_at_once = std::getenv("PS2_SMOOTH_DUMP") != nullptr;
-+		if (g_cost_ms > 0.0 && !all_at_once)
-+			k = std::min(k, static_cast<int>(tick_ms * 0.85 / g_cost_ms));
 +		if (!all_at_once)
-+			k = std::min(k, static_cast<int>(g_k_cap));
++		{
++			// by the clock: the drawings that fit in a game frame at the grid's step (at least two, or none in between)
++			k = static_cast<int>(std::lround(tick_ms / period_ms()));
++			if (g_cost_ms > 0.95 * period_ms() && g_div >= 3)
++				k = 0;
++		}
 +		if (!thirty || !g_have_prev || !clean || !showable || k < 2)
 +		{
 +			GSSetSmoothClock(false, 0.0);
@@ -7900,6 +8040,8 @@ index 375ba70..0e79eed 100644
 +		g_work.assign(g_held.data.begin(), g_held.data.begin() + static_cast<std::ptrdiff_t>(g_held.qwords));
 +		g_k = follow ? std::clamp(k, 2, 10) : 1;
 +		g_sched_late = 0;
++		g_tick_ms = tick_ms;
++		g_last_t = 0.0;
 +		g_next = 0;
 +		// the cadence of the game's pictures, steadier than when this thread gets to each vertical blank: the last schedule's start one
 +		// game frame on, nudged toward now; a schedule far off that (after a pause or a picture without one) starts now
@@ -7913,12 +8055,56 @@ index 375ba70..0e79eed 100644
 +		g_step_ms = all_at_once ? 0.0 : tick_ms / g_k;
 +		g_real_done = false;
 +		g_running = true;
++		if (!all_at_once)
++		{
++			// the grid goes on across the game's frames; after a pause (or the first time) it starts now
++			const double p = period_ms();
++			const double ahead = g_grid_ok ? std::chrono::duration<double, std::milli>(g_grid - now).count() : 1e9;
++			if (ahead > 2.0 * p || ahead < -2.0 * p)
++				g_grid = now;
++			while (std::chrono::duration<double, std::milli>(g_grid - now).count() < -0.5 * p)
++				g_grid += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(p));
++			g_grid_ok = true;
++		}
 +		g_log_ticks++;
 +		g_log_k += static_cast<u64>(g_k);
 +		pump(0);
 +	}
 +
 +	// one drawing of the schedule, the next (t of the way; the last one the picture as it is)
++	// one drawing on the grid (by the clock): as far along from the picture before to the held one as its time is into the game's frame
++	// (so the held picture comes whole just as the next one starts: a game frame of delay, as any frame interpolation has). The picture
++	// as it is only when the next one is late (or this one jumped)
++	void draw_on_grid()
++	{
++		using clock = std::chrono::steady_clock;
++		const double p = period_ms();
++		const double since = std::chrono::duration<double, std::milli>(g_grid - g_start).count();
++		double t = since / g_tick_ms;
++		const bool last = g_k <= 1 || t >= 1.0;
++		if (last)
++			t = 1.0;
++		t = std::max(t, 0.02);
++		g_last_t = t;
++		const auto before = clock::now();
++		replay(g_held, static_cast<float>(t));
++		present(static_cast<double>(g_last_content) + 2.0 * t);
++		note_cost(std::chrono::duration<double, std::milli>(clock::now() - before).count());
++		g_log_presents++;
++		adapt_rate(false);
++		g_grid += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(p));
++		lock_to_screen();
++		if (last)
++		{
++			g_real_done = true;
++			g_running = false;
++			keep_as_previous(g_held);
++			GSSetSmoothClock(false, 0.0);
++		}
++		else
++			g_next++;
++	}
++
 +	void draw_next()
 +	{
 +		using clock = std::chrono::steady_clock;
@@ -7957,6 +8143,34 @@ index 375ba70..0e79eed 100644
 +	{
 +		using clock = std::chrono::steady_clock;
 +		bool waited = false;
++		while (g_running && g_step_ms > 0.0)
++		{
++			// by the clock: the grid
++			const auto due = g_grid;
++			const auto now = clock::now();
++			const double p = period_ms();
++			if (now < due)
++			{
++				const double wait = std::chrono::duration<double, std::milli>(due - now).count();
++				if (waited || wait > max_wait_ms)
++					return std::max(0, static_cast<int>(wait));
++				precise_wait(due);
++				waited = true;
++				continue;
++			}
++			const double since = std::chrono::duration<double, std::milli>(due - g_start).count();
++			const bool real = g_k <= 1 || since >= g_tick_ms;
++			if (!real && std::chrono::duration<double, std::milli>(now - due).count() > p)
++			{
++				// late by more than a step: this drawing is left out (the picture as it is, never)
++				g_log_late++;
++				g_sched_late++;
++				adapt_rate(true);
++				g_grid += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(p));
++				continue;
++			}
++			draw_on_grid();
++		}
 +		while (g_running)
 +		{
 +			const auto due = g_start + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(g_step_ms * g_next));
@@ -8042,7 +8256,7 @@ index 375ba70..0e79eed 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +1885,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2093,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -8055,7 +8269,7 @@ index 375ba70..0e79eed 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +1898,7 @@ void gif_reset()
+@@ -635,6 +2106,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -8063,7 +8277,7 @@ index 375ba70..0e79eed 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +1907,7 @@ void reset(bool power_on)
+@@ -643,6 +2115,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -8071,7 +8285,7 @@ index 375ba70..0e79eed 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +1917,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2125,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -8086,7 +8300,7 @@ index 375ba70..0e79eed 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +1933,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2141,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -8107,7 +8321,7 @@ index 375ba70..0e79eed 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +1955,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2163,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -8115,7 +8329,7 @@ index 375ba70..0e79eed 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +1972,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2180,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -8123,7 +8337,7 @@ index 375ba70..0e79eed 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +1980,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2188,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -8131,7 +8345,7 @@ index 375ba70..0e79eed 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +1988,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2196,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -8159,7 +8373,7 @@ index 375ba70..0e79eed 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2072,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2280,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -8171,7 +8385,7 @@ index 375ba70..0e79eed 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2085,7 @@ void wait_idle()
+@@ -785,6 +2293,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -8179,7 +8393,7 @@ index 375ba70..0e79eed 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +2196,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +2404,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -8187,7 +8401,7 @@ index 375ba70..0e79eed 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +2231,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +2439,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -8195,7 +8409,7 @@ index 375ba70..0e79eed 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +2259,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +2467,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -8203,7 +8417,7 @@ index 375ba70..0e79eed 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +2293,26 @@ BackendStats stats()
+@@ -989,8 +2501,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -8230,7 +8444,7 @@ index 375ba70..0e79eed 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +2322,7 @@ void close()
+@@ -1000,7 +2530,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

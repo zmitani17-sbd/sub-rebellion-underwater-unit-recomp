@@ -156,10 +156,15 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
   60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
   is too far to follow (a cut, a sudden turn) is shown as it is.
-- After a schedule with a drawing too late, or one cut short by the next picture, the next schedules
-  have one drawing fewer for two seconds; then the number climbs back slowly. Schedules keep the
-  game's cadence (the last one's start a game frame on, nudged toward when this thread gets to the
-  vertical blank), and never more pictures a second than the screen's refresh rate (Windows).
+- By the clock, drawings come on a grid at the screen's rate (never more than its refresh rate, read
+  from Windows), locked through the desktop compositor to land just after each refresh, and each is
+  as far along from the picture before to the held one as its time is into the game's frame: at 160 Hz
+  the 5.33 refreshes of a game frame each get a drawing that shows the motion as of that moment, and
+  the held picture comes whole as the next one starts (a game frame of delay). When drawings come late
+  the grid steps to every second or third refresh (80 or 53 a second at 160), so each stays on screen
+  as long as the others; back up after four seconds without trouble. The game's cadence is kept (the
+  last schedule's start a game frame on, nudged toward when this thread gets to the vertical blank).
+  Tests (`PS2_SMOOTH_DUMP`) still draw a fixed number per frame, at once.
 - A picture that comes without the game's camera gets one worked out from the two before. A download
   or a register read in the middle of a picture sends what is held of it so far and keeps the picture
   whole for its schedule; after the depth round trip it is shown as it is.

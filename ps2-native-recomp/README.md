@@ -172,6 +172,9 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   as the card has time for (none when it has not). Menus, films and loading run as before.
 - Pictures are shown from the buffer the game draws into, so the real picture comes a refresh earlier
   than the game would show it; it is still about one game frame behind, as any frame interpolation is.
+- `PS2_SMOOTH=60` is the simple mode: one picture halfway between the game's pictures, then the
+  game's own, always in that pattern (no grid). Not yet tried at full speed on a real card.
+- The drifting specks in the water and small particles move with the camera like the scenery.
 - `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves
   every drawing as a picture and draws them at once.
 

@@ -156,7 +156,13 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
   60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
   is too far to follow (a cut, a sudden turn) is shown as it is.
-- After a schedule with a drawing too late, the next has one drawing fewer; it climbs back slowly.
+- After a schedule with a drawing too late, or one cut short by the next picture, the next schedules
+  have one drawing fewer for two seconds; then the number climbs back slowly. Schedules keep the
+  game's cadence (the last one's start a game frame on, nudged toward when this thread gets to the
+  vertical blank), and never more pictures a second than the screen's refresh rate (Windows).
+- A picture that comes without the game's camera gets one worked out from the two before. A download
+  or a register read in the middle of a picture sends what is held of it so far and keeps the picture
+  whole for its schedule; after the depth round trip it is shown as it is.
 - Only while the game shows a new picture every second refresh, and only as many pictures in between
   as the card has time for (none when it has not). Menus, films and loading run as before.
 - Pictures are shown from the buffer the game draws into, so the real picture comes a refresh earlier

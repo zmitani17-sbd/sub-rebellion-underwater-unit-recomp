@@ -56,7 +56,7 @@ everything on.
 - Ray-traced lamps: the sub's headlight, explosions and torpedoes light up walls and the seabed, and whatever stands in the way
   casts a shadow (off by default)
 - Ray-traced reflections: seen from below, the water's surface mirrors buildings in their true shape (off by default)
-- FSR 4, AMD's edge smoothing (off by default). It runs on an RX 9070 XT; its effect on speed has not been measured yet
+- FSR 4, AMD's edge smoothing (off by default). Tried on an RX 9070 XT
 
 ## Performance
 
@@ -68,10 +68,13 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, all effects, shadow map, 3x | 158 to 160 pictures a second |
 | Smooth motion 160, all effects, ray-traced shadows, 3x | 158 to 160 pictures a second |
 | Smooth motion 80, all effects, shadow map, 3x | 79 to 80 pictures a second |
+| Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
+| Smooth motion 60, everything ray-traced plus FSR 4, 8x | 55 to 60, about 30 seconds of play |
 
 In the smooth motion runs a picture takes about 2 to 4 milliseconds to draw; at 160 there are 6.25 to spare. The three
-smooth motion rows come from pull request 7, on 28 December 2026, over about 30 seconds of play each. Smooth motion above 3x
-has not been measured since its last changes.
+smooth motion rows come from pull request 7, on 28 December 2026, over about 30 seconds of play each. The last two
+rows are from the same day. Smooth motion at 80 and 160 with the new ray-traced lamps, reflections and FSR 4 has not been measured on
+the 160 Hz screen yet.
 
 ## How it is tested
 
@@ -94,7 +97,7 @@ played on.
 ## What comes next
 
 1. Finish the shadow tests and turn steady shadows on for everyone
-2. Measure what FSR 4 and the ray-traced lamps cost, and tune them
+2. Measure the ray-traced lamps, reflections and FSR 4 at 160, and tune them
 3. More ray tracing, such as particles that catch the light
 
 These are plans, not promises.

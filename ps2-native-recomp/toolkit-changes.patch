@@ -5987,10 +5987,10 @@ index 0000000..ce2f444
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
 new file mode 100644
-index 0000000..24a9d53
+index 0000000..6f9f0d7
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,312 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -6075,8 +6075,9 @@ index 0000000..24a9d53
 +		pso.PS = {s_rayshadow_light, sizeof(s_rayshadow_light)};
 +		pso.BlendState.RenderTarget[0].BlendEnable = TRUE;
 +		pso.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_SRC_ALPHA; // its alpha: what stays of the picture under it
-+		pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
-+		pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
++		pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ZERO;
++		pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_SRC_ALPHA;
++		pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 +		if (FAILED(hr = m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&m_light))))
 +			return Fail("the lamps' shader", hr);
 +		std::fprintf(stderr, "[rays] this card sends rays (Direct3D 12)\n");
@@ -7142,7 +7143,7 @@ index 0000000..31c940b
 +	48,215,96,92,131,113,13,118,53,8,16,0,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..49c0092 100644
+index 98483f2..11aa4a3 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,24 @@
@@ -7170,12 +7171,15 @@ index 98483f2..49c0092 100644
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -15,88 +32,3317 @@
- using PS_ATST  = GSShader::PS_ATST;
- using PS_AFAIL = GSShader::PS_AFAIL;
+@@ -12,91 +29,3342 @@
+ #include "common/StringUtil.h"
+ #include <bit>
  
--GSRendererHW::GSRendererHW()
--	: GSRenderer()
+-using PS_ATST  = GSShader::PS_ATST;
+-using PS_AFAIL = GSShader::PS_AFAIL;
++using PS_ATST  = GSShader::PS_ATST;
++using PS_AFAIL = GSShader::PS_AFAIL;
++
 +GSRendererHW::GSRendererHW()
 +	: GSRenderer()
 +{
@@ -9156,7 +9160,9 @@ index 98483f2..49c0092 100644
 +			s_shadow.job.wait();
 +		s_known.newer = !s_known.fresh.empty();
 +	}
-+
+ 
+-GSRendererHW::GSRendererHW()
+-	: GSRenderer()
 +	// Starts drawing this frame's triangles into the map (after the map was uploaded for this frame).
 +	void ShadowStart(const LightSwitches& sw)
 +	{
@@ -9909,7 +9915,20 @@ index 98483f2..49c0092 100644
 +			}
 +		}
 +
-+		if (rays && ray_mirror && colour)
++		// the lamps and the mirror by rays, all into one picture of their own (colour to add, alpha: what stays of the picture), then over this one
++		// by the depth, as the effects. It is smaller the larger the picture is: at 8x a ray for every pixel cost more than all the rest
++		GSTexture* by_rays = nullptr;
++		const auto ray_target = [&]() {
++			if (!by_rays)
++			{
++				const int part = scale >= 6.0f ? 3 : scale >= 3.0f ? 2 : 1;
++				by_rays = g_gs_device->CreateRenderTarget(std::max(size.x / part, 1), std::max(size.y / part, 1), GSTexture::Format::Color, false);
++				if (by_rays)
++					g_gs_device->ClearRenderTarget(by_rays, 0xFF000000u);
++			}
++			return by_rays;
++		};
++		if (rays && ray_mirror && colour && ray_target())
 +		{
 +			float q[32] = {};
 +			std::memcpy(q, effects + 6, 2 * sizeof(float)); // A, B
@@ -9929,7 +9948,7 @@ index 98483f2..49c0092 100644
 +			for (int k = 0; k < 3; k++)
 +				q[28 + k] = static_cast<float>((s_scene_fog >> (8 * k)) & 0xFF) / 255.0f;
 +			q[31] = -2.0f;
-+			g_gs_device->DoRayLight(depth, colour, rt, q);
++			g_gs_device->DoRayLight(depth, colour, by_rays, q);
 +		}
 +
 +		if (rays && sw.ray_lights > 0 && colour)
@@ -9947,7 +9966,8 @@ index 98483f2..49c0092 100644
 +				// behind the camera, farther than it reaches: nothing of it can be seen
 +				if (at[2] < -g.reach || g.level < 0.004f)
 +					continue;
-+				RayLight(sw, effects, depth, colour, rt, scale, at, g.reach, tint, nullptr);
++				if (ray_target())
++					RayLight(sw, effects, depth, colour, by_rays, scale, at, g.reach, tint, nullptr);
 +			}
 +		}
 +
@@ -9992,17 +10012,25 @@ index 98483f2..49c0092 100644
 +			l[13] = 0.96f;
 +			l[14] = 1.0f;
 +			l[15] = -sw.headlights;
-+			if (rays && sw.ray_lights > 0 && l[19] < 0.0f)
++			if (rays && sw.ray_lights > 0 && l[19] < 0.0f && ray_target())
 +			{
 +				// from a little ahead of the sub, whose own model does not stand in it
 +				float at[3];
 +				for (int j = 0; j < 3; j++)
 +					at[j] = l[16 + j] + beam[j] * 20.0f;
 +				const float tint[3] = {0.9f * 1.7f * sw.headlights, 0.96f * 1.7f * sw.headlights, 1.7f * sw.headlights};
-+				RayLight(sw, effects, depth, colour, rt, scale, at, 1400.0f, tint, beam);
++				RayLight(sw, effects, depth, colour, by_rays, scale, at, 1400.0f, tint, beam);
 +			}
 +			else
 +				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::Lamps, depth, colour, rt, l);
++		}
++
++		if (by_rays)
++		{
++			float c[32] = {1.0f / static_cast<float>(by_rays->GetWidth()), 1.0f / static_cast<float>(by_rays->GetHeight()), static_cast<float>(size.x),
++				static_cast<float>(size.y), 1.0f};
++			g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::Composite, by_rays, depth, rt, c);
++			g_gs_device->Recycle(by_rays);
 +		}
 +
 +		if (bloom && colour)
@@ -10536,7 +10564,7 @@ index 98483f2..49c0092 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +8376,163 @@ void GSRendererHW::Draw()
+@@ -5130,6 +8398,163 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -10700,7 +10728,7 @@ index 98483f2..49c0092 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +9053,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +9075,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -10727,7 +10755,7 @@ index 98483f2..49c0092 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +9186,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +9208,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -10742,7 +10770,7 @@ index 98483f2..49c0092 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -6212,6 +9643,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
+@@ -6212,6 +9665,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
  	m_conf.cb_vs.vertex_scale = GSVector2(sx, sy);
  	m_conf.cb_vs.vertex_offset = GSVector2(ox * sx + ox2 + 1, oy * sy + oy2 + 1);
  
@@ -10757,7 +10785,7 @@ index 98483f2..49c0092 100644
  	m_conf.vs.iip = !IsFlatShaded();
  }
  
-@@ -10270,6 +13709,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +13731,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -11195,7 +11223,7 @@ index 3ae8b84..ffbcb44 100644
  }
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-index 3232ae2..a399520 100644
+index 3232ae2..5fd85fd 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 @@ -446,6 +446,22 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list, bool enab
@@ -11612,8 +11640,8 @@ index 3232ae2..a399520 100644
 +		if (VkShaderModule lamps = g_vulkan_shader_cache->GetRayFragmentShader(second); lamps != VK_NULL_HANDLE)
 +		{
 +			gpb.SetFragmentShader(lamps);
-+			gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE,
-+				VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT);
++			gpb.SetBlendAttachment(0, true, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_SRC_ALPHA,
++				VK_BLEND_OP_ADD, VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
 +			r.light = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(true), false);
 +			vkDestroyShaderModule(m_device, lamps, nullptr);
 +		}

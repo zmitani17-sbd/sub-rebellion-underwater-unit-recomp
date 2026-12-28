@@ -266,8 +266,7 @@ python makepack.py fromdisc hd-textures soft-names.txt --model mix0.25.onnx --lo
   pixels differ, and the shadow map's heights show no stray triangles.
 - Recorded runs are replayed with the shadows drawn alone, and every frame is compared with the one before it, the camera's own
   movement taken out. In 6,800 frames of one run of mission 1, about 20 sudden jumps came down to 6 places: one fault, since
-  fixed, and five that were camera or object motion. Mission 3 was looked at the same way for 400 frames, above and below the
-  water.
+  fixed, and five that were camera or object motion. Mission 3 was looked at the same way for 400 frames under water, just after a dive.
 - Smooth motion at 80 and 160 with shadows: no flashing in replays of one scene that place pictures by the clock, as the PC does.
 - Speed on the Ryzen 7 9800X3D and RX 9070 XT, everything on, 3x, about 30 seconds each: 158 to 160 pictures a second at 160 with
   the shadow map and with rays, 79 to 80 at 80.

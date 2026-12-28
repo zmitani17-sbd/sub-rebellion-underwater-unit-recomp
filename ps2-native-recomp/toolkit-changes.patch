@@ -6741,7 +6741,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..8e871b8 100644
+index 375ba70..a691622 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6810,7 +6810,7 @@ index 375ba70..8e871b8 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,1977 @@ struct Guard
+@@ -599,10 +623,2109 @@ struct Guard
  };
  Guard g_guard;
  
@@ -6897,10 +6897,12 @@ index 375ba70..8e871b8 100644
 +	};
 +
 +	int g_target = -1; // pictures a second asked for; 0 off
++	int g_most = 300;  // no more than the screen shows
 +	Frame g_pending, g_held, g_prev_store;
 +	bool g_have_prev = false;
 +	PathParse g_parse[4];
-+	u64 g_prim = 0, g_tex0[2] = {}, g_frame[2] = {}, g_test[2] = {}, g_rgba = 0, g_st = 0, g_uv = 0;
++	// (TEST until the game sets it: a depth test, greater or equal, as every 3D game draws; after a state is loaded it may not for long)
++	u64 g_prim = 0, g_tex0[2] = {}, g_frame[2] = {}, g_test[2] = {0x50000, 0x50000}, g_rgba = 0, g_st = 0, g_uv = 0;
 +	bool g_need_group = true;
 +	int g_group_path = 0;
 +
@@ -6912,7 +6914,7 @@ index 375ba70..8e871b8 100644
 +	bool g_real_done = false;
 +	std::vector<Quad> g_work;
 +	std::vector<s32> g_fx, g_fy;   // per held vertex: where it was (raw), or INT32_MIN for no match
-+	std::vector<u32> g_fz;
++	std::vector<s64> g_fz;
 +	std::vector<float> g_scene_from;
 +	PrivRegs g_regs{};
 +	// the shown buffer: the game draws a picture into one buffer while the TV shows the other and swaps them at its next picture, so
@@ -7082,6 +7084,8 @@ index 375ba70..8e871b8 100644
 +				if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency >= 50 && mode.dmDisplayFrequency <= 500)
 +					screen = static_cast<int>(mode.dmDisplayFrequency);
 +#endif
++				if (screen > 0)
++					g_most = std::max(60, screen);
 +				const int asked = g_target;
 +				if (screen > 0 && g_target > screen)
 +					g_target = std::max(60, screen);
@@ -7426,6 +7430,44 @@ index 375ba70..8e871b8 100644
 +		return true;
 +	}
 +
++	Camera halfway(const Camera& a, const Camera& b)
++	{
++		Camera c = b;
++		// the turn: the middle of the two (they are close), made square again
++		double row[3][3];
++		for (int i = 0; i < 3; i++)
++			for (int j = 0; j < 3; j++)
++				row[i][j] = a.view[i * 4 + j] + b.view[i * 4 + j];
++		const auto unit = [](double* v) {
++			const double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
++			for (int i = 0; i < 3; i++)
++				v[i] /= n;
++			return n;
++		};
++		const double keep = std::sqrt(b.view[0] * b.view[0] + b.view[1] * b.view[1] + b.view[2] * b.view[2]);
++		const bool turned = (b.view[0] * (b.view[5] * b.view[10] - b.view[6] * b.view[9]) - b.view[1] * (b.view[4] * b.view[10] - b.view[6] * b.view[8]) +
++								b.view[2] * (b.view[4] * b.view[9] - b.view[5] * b.view[8])) < 0.0;
++		unit(row[0]);
++		const double d = row[0][0] * row[1][0] + row[0][1] * row[1][1] + row[0][2] * row[1][2];
++		for (int j = 0; j < 3; j++)
++			row[1][j] -= d * row[0][j];
++		unit(row[1]);
++		const double k = turned ? -1.0 : 1.0;
++		row[2][0] = k * (row[0][1] * row[1][2] - row[0][2] * row[1][1]);
++		row[2][1] = k * (row[0][2] * row[1][0] - row[0][0] * row[1][2]);
++		row[2][2] = k * (row[0][0] * row[1][1] - row[0][1] * row[1][0]);
++		double at[3];
++		for (int j = 0; j < 3; j++)
++			at[j] = (a.inv[12 + j] + b.inv[12 + j]) * 0.5;
++		for (int i = 0; i < 3; i++)
++			for (int j = 0; j < 3; j++)
++				c.view[i * 4 + j] = row[i][j] * keep;
++		for (int j = 0; j < 3; j++)
++			c.view[12 + j] = -(at[0] * c.view[j] + at[1] * c.view[4 + j] + at[2] * c.view[8 + j]);
++		c.ok = invert(c.view, c.inv) && std::isfinite(c.view[0] + c.view[5] + c.view[10] + c.view[12]);
++		return c;
++	}
++
 +	// How the camera really moved between two pictures, measured from the scenery: the vertices found the same in both, put back in front
 +	// of each picture's camera (their place on the screen and their Z give that without knowing where the camera is), and the one movement
 +	// (a turn and a shift) that takes most of them from the one to the other. What moves by itself disagrees and is left out. The camera
@@ -7671,6 +7713,16 @@ index 375ba70..8e871b8 100644
 +		// the near plane's Z: the nearest the 3D picture has. The clipper cuts shapes there (the seabed, the surface, a wall passing the
 +		// camera), and those corners stay at that depth from picture to picture instead of moving with the world; the game draws nothing
 +		// else between there and about 40 units, so whatever is within a fifth of that distance is the clipper's
++		// the game copies its finished 3D picture aside for the passes that follow, and what the vector unit draws after that lies over the
++		// picture: a film on the lens with the picture itself painted on it. Moved, it would slide a copy of the picture about. By its order,
++		// not its depth: that ranges from nearer than the near plane to far off
++		size_t copied = b.groups.size();
++		for (size_t gi = 0; gi < b.groups.size(); gi++)
++			if (const Group& g = b.groups[gi]; g.count && g.fbp != main_fbp && g.tex_page == static_cast<s32>(main_fbp) && g.flat && g.span >= 300 * 16)
++			{
++				copied = gi;
++				break;
++			}
 +		u32 near_z = 0;
 +		if (cameras)
 +		{
@@ -7679,6 +7731,8 @@ index 375ba70..8e871b8 100644
 +			{
 +				if (!g.depth || g.fbp != main_fbp)
 +					continue;
++				if (static_cast<size_t>(&g - b.groups.data()) > copied)
++					break;
 +				for (u32 i = 0; i < g.count; i++)
 +				{
 +					const u32 z = b.verts[g.first + i].z;
@@ -7825,6 +7879,10 @@ index 375ba70..8e871b8 100644
 +		}
 +		if (!cameras)
 +			return false;
++		// the camera halfway between the two: where a corner is then, and not midway on the screen between where it was and is, which next
++		// to the camera is far from the same
++		const Camera half = cameras ? halfway(before, now) : Camera{};
++		const Camera half_sent = cameras && sent ? halfway(before_sent, now) : half;
 +		constexpr double kFar = 160.0 * 16.0;
 +		u64 matched = 0, by_camera = 0, by_player = 0, by_shape = 0, too_far = 0;
 +		// over the shapes found the same in the world: how far the camera's guess is from where they really were, and how far they moved
@@ -7839,7 +7897,8 @@ index 375ba70..8e871b8 100644
 +		std::vector<Own> own;
 +		std::unordered_set<u64> standing;
 +		const auto place = [](const Vertex& v) { return (static_cast<u64>(v.x) << 48 | static_cast<u64>(v.y) << 32 | v.z); };
-+		std::vector<double> cam_x, cam_y, cam_z;
++		std::vector<double> cam_x, cam_y, cam_z, half_x, half_y, half_z, own_from;
++		bool unsure = false;
 +		// the corners of the picture before by where they were (cells of a pixel), made when first asked for
 +		std::unordered_map<u32, std::vector<u32>> corners;
 +		const auto was_there = [&](double x, double y, double z) {
@@ -7909,26 +7968,6 @@ index 375ba70..8e871b8 100644
 +			// one reading the picture before (the other of the two buffers shown by turns: the game's motion blur lays it over the new one) too
 +			const bool reads_picture = g.tex_page >= 0 && (b.targets.count(static_cast<u32>(g.tex_page)) != 0 || a.targets.count(static_cast<u32>(g.tex_page)) != 0 ||
 +				static_cast<u32>(g.tex_page) == g_disp_now || static_cast<u32>(g.tex_page) == g_disp_other || laid.count(g.tex_page) != 0);
-+			// and so is an upright rectangle the size of the screen, whatever it shows: nothing in the world is that
-+			bool sheet = false;
-+			if (g.count <= 64 && g.span >= 300 * 16)
-+			{
-+				u32 x0 = ~0u, x1 = 0, y0 = ~0u, y1 = 0;
-+				for (u32 i = 0; i < g.count; i++)
-+				{
-+					const Vertex& v = b.verts[g.first + i];
-+					x0 = std::min<u32>(x0, v.x);
-+					x1 = std::max<u32>(x1, v.x);
-+					y0 = std::min<u32>(y0, v.y);
-+					y1 = std::max<u32>(y1, v.y);
-+				}
-+				sheet = x1 - x0 >= static_cast<u32>(std::fabs(now.fx) * 2.0 * 16.0 * 0.75) && y1 - y0 >= static_cast<u32>(std::fabs(now.fy) * 2.0 * 16.0 * 0.75);
-+				for (u32 i = 0; sheet && i < g.count; i++)
-+				{
-+					const Vertex& v = b.verts[g.first + i];
-+					sheet = (v.x - x0 <= 16 || x1 - v.x <= 16) && (v.y - y0 <= 16 || y1 - v.y <= 16);
-+				}
-+			}
 +			// the game's 3D picture comes from its vector unit, as packed vertices; what the main CPU writes as registers (the HUD, its
 +			// marks, text) is 2D wherever its Z puts it, and so is anything flat beyond the far plane (the HUD's sprites sit at Z 60)
 +			bool packed = true;
@@ -7949,17 +7988,18 @@ index 375ba70..8e871b8 100644
 +			bool on_lens = near_z > 0 && packed;
 +			for (u32 i = 0; on_lens && i < g.count; i++)
 +				on_lens = b.verts[g.first + i].z >= near_z;
-+			const bool three_d = cameras && (g.depth || !g.flat || particle) && g.fbp == main_fbp && !reads_picture && !sheet && !on_lens && (packed || speck) && !beyond;
++			on_lens = on_lens || (packed && static_cast<size_t>(&g - b.groups.data()) > copied);
++			const bool three_d = cameras && (g.depth || !g.flat || particle) && g.fbp == main_fbp && !reads_picture && !on_lens && (packed || speck) && !beyond;
 +			// what these rules kept in place that would have moved: said the first times, and counted
-+			if (packed && !beyond && cameras && (g.depth || !g.flat) && g.fbp == main_fbp && (sheet || (reads_picture && b.targets.count(static_cast<u32>(g.tex_page)) == 0)))
++			if (packed && !beyond && cameras && (g.depth || !g.flat) && g.fbp == main_fbp && reads_picture && b.targets.count(static_cast<u32>(g.tex_page)) == 0)
 +			{
 +				g_log_sheets++;
 +				static int told = 0;
 +				if (told < 12)
 +				{
 +					told++;
-+					std::fprintf(stderr, "[smooth] a picture-wide pass kept in place: %u corners, texture page %x, picture %x, depth %d flat %d, Z %u, %d wide%s\n", g.count,
-+						static_cast<u32>(g.tex_page), main_fbp, g.depth ? 1 : 0, g.flat ? 1 : 0, b.verts[g.first].z, g.span / 16, sheet ? ", a sheet" : "");
++					std::fprintf(stderr, "[smooth] a picture-wide pass kept in place: %u corners, texture page %x, picture %x, depth %d flat %d, Z %u, %d wide\n", g.count,
++						static_cast<u32>(g.tex_page), main_fbp, g.depth ? 1 : 0, g.flat ? 1 : 0, b.verts[g.first].z, g.span / 16);
 +				}
 +			}
 +			// the camera's (or, for the player's sub, its own) idea of where each vertex was
@@ -7969,8 +8009,12 @@ index 375ba70..8e871b8 100644
 +				cam_x.assign(g.count, 0.0);
 +				cam_y.assign(g.count, 0.0);
 +				cam_z.assign(g.count, 0.0);
++				half_x.assign(g.count, 0.0);
++				half_y.assign(g.count, 0.0);
++				half_z.assign(g.count, 0.0);
 +				camera_ok = true;
 +				double world[4];
++				unsure = false;
 +				// the player's sub: every vertex within 45 units of the player in this picture's world (not a particle: the bubbles it leaves
 +				// stay where they are in the water)
 +				if (players && !particle && !speck)
@@ -7987,17 +8031,47 @@ index 375ba70..8e871b8 100644
 +						const double dx = world[0] - now.pl[12], dy = world[1] - now.pl[13], dz = world[2] - now.pl[14];
 +						player_group = dx * dx + dy * dy + dz * dz < 45.0 * 45.0;
 +					}
++					// the seabed and the rocks it brushes past are as near: what its corners were in the picture before tells them apart. Those
++					// that were where standing scenery would have been outnumber those that were where the sub's would: scenery
++					if (player_group)
++					{
++						u32 stood = 0, rode = 0;
++						own_from.assign(g.count * 3, 0.0);
++						bool plain = true;
++						for (u32 i = 0; i < g.count; i++)
++						{
++							const Vertex& v = b.verts[g.first + i];
++							double x, y, z, local[4], was[4];
++							if (!to_world(now, v.x, v.y, v.z, world))
++								continue;
++							if (to_gs(before, world, x, y, z))
++								stood += was_there(x, y, z);
++							row_times(world, now.plinv, local);
++							row_times(local, before.pl, was);
++							if (to_gs(before_sent, was, x, y, z))
++								rode += was_there(x, y, z);
++							plain = plain && to_gs(half, world, own_from[i * 3], own_from[i * 3 + 1], own_from[i * 3 + 2]);
++							own_from[i * 3] = 2.0 * std::clamp(own_from[i * 3], 0.0, 65535.0) - v.x;
++							own_from[i * 3 + 1] = 2.0 * std::clamp(own_from[i * 3 + 1], 0.0, 65535.0) - v.y;
++							own_from[i * 3 + 2] = 2.0 * std::clamp(own_from[i * 3 + 2], 0.0, 4278190079.0) - v.z;
++						}
++						if (stood > rode)
++							player_group = false;
++						else if (plain && rode * 2 < g.count)
++							unsure = true; // cut otherwise than before, so found in neither: its neighbours decide (below)
++					}
 +				}
 +				for (u32 i = 0; i < g.count && camera_ok; i++)
 +				{
 +					const Vertex& v = b.verts[g.first + i];
 +					// a corner the clipper made (on the near plane, or far off the screen) stays where it is
 +					const double nx = (v.x / 16.0 - now.cx) / now.fx, ny = (v.y / 16.0 - now.cy) / now.fy;
-+					if ((near_z > 0 && v.z >= near_z && v.z < 0xFF000000u) || std::fabs(nx) > 2.5 || std::fabs(ny) > 2.5)
++					const bool at_lens = near_z > 0 && v.z >= near_z && v.z < 0xFF000000u;
++					if (std::fabs(nx) > 7.5 || std::fabs(ny) > 7.5) // the end of what the GS can address
 +					{
-+						cam_x[i] = v.x;
-+						cam_y[i] = v.y;
-+						cam_z[i] = v.z;
++						cam_x[i] = half_x[i] = v.x;
++						cam_y[i] = half_y[i] = v.y;
++						cam_z[i] = half_z[i] = v.z;
 +						continue;
 +					}
 +					if (!to_world(now, v.x, v.y, v.z, world))
@@ -8005,16 +8079,41 @@ index 375ba70..8e871b8 100644
 +						camera_ok = false;
 +						break;
 +					}
++					double mid[4];
++					std::memcpy(mid, world, sizeof(mid));
 +					if (player_group)
 +					{
 +						double local[4], was[4];
 +						row_times(world, now.plinv, local);
 +						row_times(local, before.pl, was);
++						for (int j = 0; j < 3; j++)
++							mid[j] = (world[j] + was[j]) * 0.5;
 +						std::memcpy(world, was, sizeof(was));
 +					}
 +					// the sub by the game's own cameras all through: with the measured one and the game's matrices of another picture it would sway
 +					if (!to_gs(player_group ? before_sent : before, world, cam_x[i], cam_y[i], cam_z[i]))
++					{
++						if (!at_lens)
++							camera_ok = false;
++						cam_x[i] = v.x;
++						cam_y[i] = v.y;
++						cam_z[i] = v.z;
++					}
++					if (!to_gs(player_group ? half_sent : half, mid, half_x[i], half_y[i], half_z[i]))
 +						camera_ok = false;
++					static const int lens_way = [] { const char* t = std::getenv("PS2_SMOOTH_TEST_LENS"); return t ? std::atoi(t) : 1; }();
++					if (at_lens && lens_way)
++					{
++						// a corner cut at the lens: beyond it the shape went on, so it may move out from the middle but not in (that would
++						// leave the picture bare below it)
++						const double hx = half_x[i] / 16.0 - now.cx, hy = half_y[i] / 16.0 - now.cy, vx = v.x / 16.0 - now.cx, vy = v.y / 16.0 - now.cy;
++						if (lens_way == 2 || hx * hx + hy * hy < vx * vx + vy * vy)
++						{
++							half_x[i] = v.x;
++							half_y[i] = v.y;
++							half_z[i] = v.z;
++						}
++					}
 +					// corners cut at the picture's edge move with the rest: held there they drag and shear whatever hangs on them. The strip this
 +					// can leave bare at the edge while turning is covered when the game draws past its edges (PS2_VU1_GUARD_BAND, 1.5 is plenty)
 +				}
@@ -8025,6 +8124,17 @@ index 375ba70..8e871b8 100644
 +				{
 +					cam_x[i] = b.verts[g.first + i].x + (cam_x[0] - b.verts[g.first].x);
 +					cam_y[i] = b.verts[g.first + i].y + (cam_y[0] - b.verts[g.first].y);
++					half_x[i] = b.verts[g.first + i].x + (half_x[0] - b.verts[g.first].x);
++					half_y[i] = b.verts[g.first + i].y + (half_y[0] - b.verts[g.first].y);
++				}
++			// kept as the place it would come from in a straight line through the halfway one
++			if (camera_ok)
++				for (u32 i = 0; i < g.count; i++)
++				{
++					const Vertex& v = b.verts[g.first + i];
++					half_x[i] = 2.0 * std::clamp(half_x[i], 0.0, 65535.0) - v.x;
++					half_y[i] = 2.0 * std::clamp(half_y[i], 0.0, 65535.0) - v.y;
++					half_z[i] = 2.0 * std::clamp(half_z[i], 0.0, 4278190079.0) - v.z;
 +				}
 +			// a shape found the same that moved otherwise than the camera says moves by itself (an enemy, a shot): its match wins. Only
 +			// in the 3D picture: the HUD and other 2D pictures stay as the game drew them (a mark or a digit found "the same" elsewhere
@@ -8075,8 +8185,9 @@ index 375ba70..8e871b8 100644
 +			}
 +			if (!near_enough)
 +			{
-+				too_far += g.count;
-+				continue;
++				too_far += g.count; // many of these: a cut, and no picture in between. A few are the scenery right beside the camera
++				if (use_same || !camera_ok)
++					continue;
 +			}
 +			for (u32 i = 0; i < g.count; i++)
 +			{
@@ -8091,13 +8202,13 @@ index 375ba70..8e871b8 100644
 +				}
 +				else
 +				{
-+					fx = cam_x[i];
-+					fy = cam_y[i];
-+					fz = cam_z[i];
++					fx = half_x[i];
++					fy = half_y[i];
++					fz = half_z[i];
 +				}
 +				g_fx[g.first + i] = static_cast<s32>(std::lround(fx));
 +				g_fy[g.first + i] = static_cast<s32>(std::lround(fy));
-+				g_fz[g.first + i] = static_cast<u32>(std::clamp(fz, 0.0, 4294967295.0));
++				g_fz[g.first + i] = std::llround(fz);
 +				matched++;
 +			}
 +			if (use_same)
@@ -8105,9 +8216,11 @@ index 375ba70..8e871b8 100644
 +				Own o{g.first, g.count, {}};
 +				o.from.reserve(g.count * 3);
 +				for (u32 i = 0; i < g.count; i++)
-+					o.from.insert(o.from.end(), {cam_x[i], cam_y[i], cam_z[i]});
++					o.from.insert(o.from.end(), {half_x[i], half_y[i], half_z[i]});
 +				own.push_back(std::move(o));
 +			}
++			else if (player_group && camera_ok && unsure)
++				own.push_back({g.first, g.count, own_from});
 +			else if (camera_ok && !player_group)
 +				for (u32 i = 0; i < g.count; i++)
 +					standing.insert(place(b.verts[g.first + i]));
@@ -8136,7 +8249,7 @@ index 375ba70..8e871b8 100644
 +				{
 +					g_fx[o.first + i] = static_cast<s32>(std::lround(o.from[i * 3]));
 +					g_fy[o.first + i] = static_cast<s32>(std::lround(o.from[i * 3 + 1]));
-+					g_fz[o.first + i] = static_cast<u32>(std::clamp(o.from[i * 3 + 2], 0.0, 4294967295.0));
++					g_fz[o.first + i] = std::llround(o.from[i * 3 + 2]);
 +					standing.insert(place(b.verts[o.first + i]));
 +				}
 +				by_shape -= o.count;
@@ -8163,7 +8276,17 @@ index 375ba70..8e871b8 100644
 +				static_cast<unsigned long long>(by_shape), now.ok ? 1 : 0, before.ok ? 1 : 0, now.player ? 1 : 0, before.player ? 1 : 0);
 +		g_scene_from = a.scene;
 +		// more than a tenth of the picture too far to follow: it jumped
-+		const bool jumped = too_far * 10 > matched + too_far;
++		// a cut to another view: by the camera (its turn and its way between the two pictures; the sub's fastest turn is about four degrees),
++		// or most of the picture out of reach. Fast turns close to a wall put many corners out of reach and are no cut
++		double way = 0.0, along = 0.0, len_a = 0.0, len_b = 0.0;
++		for (int j = 0; j < 3; j++)
++		{
++			way += (now.inv[12 + j] - before.inv[12 + j]) * (now.inv[12 + j] - before.inv[12 + j]);
++			along += now.inv[8 + j] * before.inv[8 + j];
++			len_a += now.inv[8 + j] * now.inv[8 + j];
++			len_b += before.inv[8 + j] * before.inv[8 + j];
++		}
++		const bool jumped = std::sqrt(way) > 150.0 || along < 0.966 * std::sqrt(len_a * len_b) || too_far > matched;
 +		if (jumped)
 +			g_log_jumps++;
 +		return !jumped;
@@ -8510,6 +8633,15 @@ index 375ba70..8e871b8 100644
 +		// how many drawings over the game's two refreshes: as many as asked for, as many as the card has time for (a picture's cost,
 +		// averaged over the pictures drawn so far, with some time to spare); fewer than two: none in between
 +		const double tick_ms = 2.0 * g_vsync_ms;
++		// another rate chosen in switches.txt while the game runs (the switch tester's list): from this picture on
++		if (const int live = GSLiveSwitchNumber("PS2_SMOOTH"); live > 0 && std::clamp(std::clamp(live, 60, 300), 60, g_most) != g_target)
++		{
++			g_target = std::clamp(std::clamp(live, 60, 300), 60, g_most);
++			g_div = 1;
++			g_grid_ok = false;
++			g_win_start = {};
++			std::fprintf(stderr, "[smooth] now up to %d pictures a second\n", g_target);
++		}
 +		int k = static_cast<int>(std::lround(g_target * tick_ms / 1000.0));
 +		static const bool by_the_clock = std::getenv("PS2_SMOOTH_DUMP_CLOCK") != nullptr; // tests: dumped, but drawn by the clock as in play
 +		static const bool all_at_once = std::getenv("PS2_SMOOTH_DUMP") != nullptr && !by_the_clock;
@@ -8788,7 +8920,7 @@ index 375ba70..8e871b8 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2617,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2749,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -8801,7 +8933,7 @@ index 375ba70..8e871b8 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2630,7 @@ void gif_reset()
+@@ -635,6 +2762,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -8809,7 +8941,7 @@ index 375ba70..8e871b8 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2639,7 @@ void reset(bool power_on)
+@@ -643,6 +2771,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -8817,7 +8949,7 @@ index 375ba70..8e871b8 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2649,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2781,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -8832,7 +8964,7 @@ index 375ba70..8e871b8 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2665,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2797,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -8853,7 +8985,7 @@ index 375ba70..8e871b8 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2687,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2819,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -8861,7 +8993,7 @@ index 375ba70..8e871b8 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2704,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2836,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -8869,7 +9001,7 @@ index 375ba70..8e871b8 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2712,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2844,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -8877,7 +9009,7 @@ index 375ba70..8e871b8 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2720,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2852,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -8905,7 +9037,7 @@ index 375ba70..8e871b8 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2804,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2936,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -8917,7 +9049,7 @@ index 375ba70..8e871b8 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2817,7 @@ void wait_idle()
+@@ -785,6 +2949,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -8925,7 +9057,7 @@ index 375ba70..8e871b8 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +2928,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3060,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -8933,7 +9065,7 @@ index 375ba70..8e871b8 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +2963,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3095,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -8941,7 +9073,7 @@ index 375ba70..8e871b8 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +2991,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3123,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -8949,7 +9081,7 @@ index 375ba70..8e871b8 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3025,26 @@ BackendStats stats()
+@@ -989,8 +3157,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -8976,7 +9108,7 @@ index 375ba70..8e871b8 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3054,7 @@ void close()
+@@ -1000,7 +3186,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,
@@ -8999,7 +9131,7 @@ index c5bc3bb..45411d6 100644
  enum class Role { Emulation, Vu, Render };
  
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index a79af89..eaae3b2 100644
+index a79af89..bad59a5 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
 @@ -31,6 +31,7 @@
@@ -9102,7 +9234,7 @@ index a79af89..eaae3b2 100644
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
  }
-@@ -1634,22 +1695,601 @@ bool load_patches(const std::string &path) {
+@@ -1634,22 +1695,605 @@ bool load_patches(const std::string &path) {
  }
  
  bool load_widescreen_patches(const std::string &path) {
@@ -9147,10 +9279,10 @@ index a79af89..eaae3b2 100644
 +        }
          g_options.wide_patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
 +    }
-+    std::fclose(f);
-+    return true;
-+}
-+
+     std::fclose(f);
+     return true;
+ }
+ 
 +// ---- 2D pictures in the wide picture ------------------------------------------------------------------------------------------------
 +// A widened picture stretches everything the game draws in 2D. A game with a ui.txt gets that put right: the build calls ui_added() at the
 +// start of the function that takes the game's finished drawing packets (scripts/ui_hook.py), the return addresses on the stack tell which
@@ -9374,7 +9506,7 @@ index a79af89..eaae3b2 100644
 +            }
 +        }
 +    }
-     std::fclose(f);
++    std::fclose(f);
 +    if (!g_scene.view || !g_scene.proj || !g_scene.screen || !g_scene.light) g_scene = {};
 +    if (g_scene.view) load_water_lines(path);
 +    return g_scene.view != 0;
@@ -9470,7 +9602,11 @@ index a79af89..eaae3b2 100644
 +    // when VU1 lets its triangles through too; PS2_SHADOW_REACH (percent of the view's width) sets it apart from the band
 +    static const float wanted = [] {
 +        const char *map = std::getenv("PS2_SHADOW_MAP");
-+        if (!map || std::atof(map) <= 0.0) return 0.0f;
++        if (!map || std::atof(map) <= 0.0) {
++            // smooth motion: a picture in between looks a little past the edges of the real one, so what stands just outside is kept too
++            const char *smooth = std::getenv("PS2_SMOOTH");
++            return smooth && std::atoi(smooth) > 0 ? 1.3f : 0.0f;
++        }
 +        if (const char *reach = std::getenv("PS2_SHADOW_REACH")) return static_cast<float>(std::atof(reach)) / 100.0f;
 +        const char *band = std::getenv("PS2_VU1_GUARD_BAND");
 +        const float b = band ? static_cast<float>(std::atof(band)) : 0.0f;
@@ -9523,9 +9659,9 @@ index a79af89..eaae3b2 100644
 +        }
 +        if (own) ++kept;
 +    }
-     return true;
- }
- 
++    return true;
++}
++
 +// The sonar ping (scene.txt "sonar", Sub Rebellion's CSN_LiveFunction, its object in a0): a cone that travels 300 units a frame from
 +// the sub for a number of frames (+0x142, a byte: 14, or 7 in the cave missions) and draws the frames of the buildings and rocks it
 +// touches; a second sweep finds enemies out to a range (+0x13c, 4000) at that range divided by the frames each frame (+0x134).

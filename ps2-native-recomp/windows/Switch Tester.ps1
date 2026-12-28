@@ -34,7 +34,7 @@ $Stable = [ordered]@{
     PS2_REFLECTION_FILL = '0'; PS2_LENS = '0'; PS2_SHADOW_MAP = '0'; PS2_SHADOW_MAP_SIZE = '2048'; PS2_SHADOW_MAP_RANGE = '1600'
     PS2_SHADOW_SOFTNESS = '100'; PS2_SHADOW_PLAYER = '1'; PS2_WATER_STEADY = '1'; PS2_SUB_LIGHTS = '0'; PS2_SURFACE_WINDOW = '0'
     PS2_HEADLIGHTS = '0'; PS2_DISTANCE_BLUR = '0'; PS2_GODRAY_MAP = '0'; PS2_LIGHT_TEMPORAL = '0'; PS2_SHADOW_NEAR = '0'
-    PS2_SHADOW_NEAR_RANGE = '400'; PS2_VU1_GUARD_BAND = '1.5'
+    PS2_SHADOW_NEAR_RANGE = '400'; PS2_VU1_GUARD_BAND = '6'
 }
 $RestartOnly = @('PS2_VU1_GUARD_BAND')
 
@@ -325,19 +325,26 @@ $chkTop = New-Object System.Windows.Forms.CheckBox
 $chkTop.Text = 'Keep this window on top'
 $chkTop.SetBounds(12, 486, 220, 24)
 $form.Controls.Add($chkTop)
-$chkSmooth = New-Object System.Windows.Forms.CheckBox
-$chkSmooth.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
-$chkSmooth.Text = "Smooth motion ($($State.SmoothOn) fps)"
-$chkSmooth.Checked = ([int]$State.Smooth -gt 0)
-$chkSmooth.SetBounds(240, 486, 190, 24)
-$form.Controls.Add($chkSmooth)
+$lblRate = New-Object System.Windows.Forms.Label
+$lblRate.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$lblRate.Text = 'Smooth motion:'
+$lblRate.SetBounds(240, 490, 104, 20)
+$form.Controls.Add($lblRate)
+$cmbSmooth = New-Object System.Windows.Forms.ComboBox
+$cmbSmooth.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+$SmoothRates = @('0', '60', '80', '160')
+if ($SmoothRates -notcontains $State.Smooth) { $SmoothRates += $State.Smooth }
+foreach ($r in $SmoothRates) { [void]$cmbSmooth.Items.Add($(if ($r -eq '0') { 'Off' } else { "$r fps" })) }
+$cmbSmooth.SelectedIndex = [array]::IndexOf($SmoothRates, $State.Smooth)
+$cmbSmooth.SetBounds(346, 486, 82, 24)
+$form.Controls.Add($cmbSmooth)
 $lblSmooth = New-Object System.Windows.Forms.Label
 $lblSmooth.Text = 'Changes at once, and is kept when you close this window.'
 $lblSmooth.ForeColor = [System.Drawing.Color]::DimGray
 $lblSmooth.SetBounds(434, 490, 330, 20)
 $form.Controls.Add($lblSmooth)
 # switched on in a game that was started without it, it comes with the next start
-$StartedSmooth = $chkSmooth.Checked
+$StartedSmooth = ([int]$State.Smooth -gt 0)
 
 $lblFx = New-Object System.Windows.Forms.Label
 $lblFx.Text = 'Effects on now (untick to turn off)'
@@ -416,16 +423,16 @@ $btnAB.Add_Click({
     $State.StepStart = Get-Date
     Refresh-Effects
 })
-$chkSmooth.Add_CheckedChanged({
-    $State.Smooth = $(if ($chkSmooth.Checked) { $State.SmoothOn } else { '0' })
+$cmbSmooth.Add_SelectedIndexChanged({
+    $State.Smooth = $SmoothRates[$cmbSmooth.SelectedIndex]
     $State.Counter++
     Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
     # in the saved copy too, which is put back when this window closes
     $kept = @([System.IO.File]::ReadAllLines($Backup) | Where-Object { $_ -notmatch '^\s*PS2_SMOOTH\s*=' }) + "PS2_SMOOTH=$($State.Smooth)"
     [System.IO.File]::WriteAllLines($Backup, [string[]]$kept, (New-Object System.Text.UTF8Encoding($false)))
-    $lblSmooth.Text = $(if ($chkSmooth.Checked -and -not $StartedSmooth) { 'On from the next start of the game.' } else { 'Changes at once, and is kept when you close this window.' })
+    $lblSmooth.Text = $(if ([int]$State.Smooth -gt 0 -and -not $StartedSmooth) { 'On from the next start of the game.' } else { 'Changes at once, and is kept when you close this window.' })
     $State.StepStart = Get-Date
-    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): smooth motion $(if ($chkSmooth.Checked) { 'on' } else { 'off' }) (PS2_SMOOTH=$($State.Smooth))" -Encoding UTF8
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): smooth motion $(if ($State.Smooth -eq '0') { 'off' } else { "$($State.Smooth) fps" }) (PS2_SMOOTH=$($State.Smooth))" -Encoding UTF8
 })
 $clbEffects.Add_ItemCheck({
     param($sender, $e)

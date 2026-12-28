@@ -152,7 +152,8 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   shots). A corner the game's clipper made (on the near plane, or far off the screen) stays where it
   is: it sits on the plane from picture to picture, not on the world. Corners
   cut at the picture's edge move with the rest (held there, they sheared whatever hung on them);
-  `PS2_VU1_GUARD_BAND=1.5` has the game draw past its edges, so turning leaves no bare strip there.
+  `PS2_VU1_GUARD_BAND=6` has the game draw past its edges, so turning leaves no bare strip there (a
+  shape beyond the band is cut at the visible edge, so a narrow band leaves strips near the ground).
 - Only the game's 3D picture (packed vertices from its vector unit) moves. What the main CPU writes as
   registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
   60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
@@ -178,13 +179,15 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
 - `PS2_SMOOTH=60` is the simple mode: one picture halfway between the game's pictures, then the
   game's own, always in that pattern (no grid). Not yet tried at full speed on a real card.
 - Passes over the whole picture stay in place: one reading either of the two shown buffers (a motion
-  blur laying the picture before over the new one) or any upright rectangle the size of the screen.
+  blur laying the picture before over the new one).
   The log counts them and describes the first few.
-- The game's overlays on the lens (whatever lies wholly at the near plane) stay where they are drawn;
+- What the vector unit draws after the game has copied its finished picture aside (a film on the lens
+  with the picture painted on it), and whatever lies wholly at the near plane, stays where it is drawn;
   the plane's depth is the middle one of the last fifteen pictures'. A shape found the same elsewhere
   still goes by the camera when it stood where the camera says, or shares corners with the scenery
   (tiles look alike; the ground's layers must move together).
-- `PS2_SMOOTH=0` in switches.txt (the box in the switch tester) turns it off while playing, and back
+- Corners are placed by the camera halfway between the two pictures, not midway on the screen.
+- `PS2_SMOOTH=0` in switches.txt (the list in the switch tester: off, 60, 80, 160) turns it off while playing, and back
   on, in a game started with it on.
 - The drifting specks in the water and small particles move with the camera like the scenery.
 - `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves

@@ -15,8 +15,8 @@ with the tools in `texture-pack/`.
 | Path | What it is |
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
-| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (all the options below), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
-| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
+| `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
 
@@ -26,7 +26,7 @@ with the tools in `texture-pack/`.
    README describes. Replace its `Start.cmd` with the one in `windows/`, or the app may update
    itself and put back the toolkit's own files.
 2. In the toolkit's folder, run `git apply toolkit-changes.patch`.
-3. Copy the four files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
+3. Copy the files from `games/Sub-Rebellion/` into the toolkit's `games/Sub-Rebellion/`.
    In `switches.txt`, point `PS2_TEX_PACK` at your texture folder, or set it to 0.
 4. Build. On Windows, put `windows/Rebuild Sub Rebellion.cmd` next to `Start.cmd` and run it.
    Anywhere else, run `bash scripts/port.sh Sub-Rebellion <your disc image> --native-only --no-explore`.
@@ -37,6 +37,23 @@ with the tools in `texture-pack/`.
 **Fix**
 - Flickering seabed and polygons. The VU instruction `ERCPR` rounded differently from `DIV`, which
   made geometry z-fight. This was a bug in the toolkit, reported upstream (`upstream-report/`).
+- Black loading screen. The game draws its loading picture (noise, the sonar sweep, the mission's
+  name, NOW LOADING) at the very front and its fade box a hair behind it; the GPU keeps depth as a
+  float that cannot tell the two apart, so the box covered everything. A shape of one depth no
+  longer passes over pixels the depth buffer is known to hold a hair nearer (`PS2_Z_EXACT`, on).
+- The lighting's water tint dimmed for a frame whenever a shot or blast was drawn: it took the fog
+  colour from the last draw, and those effects are drawn with black fog. It now takes the colour
+  most of the scene uses.
+- Shots, torpedoes and blasts no longer light anything. Their lights (`PS2_LAMPS`, `PS2_TORPEDO_GLOW`)
+  made the buildings, the hull and the surface's mirror blink with every shot, so they are gone: the
+  `lamp` lines are out of `scene.txt` and the renderer no longer reads `PS2_LAMPS`.
+- The sub's lamp glow (`PS2_SUB_LIGHTS`) only counts lights in the 3D scene near the camera, not
+  the yellow of a menu's highlight.
+- The lighting switches change while the game runs: the game watches `switches.txt` (the runner
+  names it in `PS2_SWITCH_FILE`) and applies a lighting change within about a second. Switches
+  outside the lighting (21:9, textures, camera, `PS2_VU1_GUARD_BAND`) still need a restart; the
+  log says which. While the file is watched, the frame times since the last change go to
+  `switch-test-perf.txt` next to it.
 
 **Picture**
 - 21:9 (`PS2_WIDE_ASPECT=43:18`). F1, Widescreen switches back to 4:3.
@@ -66,15 +83,14 @@ leave the HUD alone.
 | Switch | Effect |
 |---|---|
 | `PS2_AO` | Ambient occlusion: soft shading in creases and where things meet |
-| `PS2_SHADOWS` | Shadows from the game's sun. Buildings, rocks, the sub and enemies shade what lies behind them |
+| `PS2_SHADOWS` | Shadows from the game's sun. Buildings, rocks, the sub and enemies shade what lies behind them. Worked out from the picture alone, so they come and go as things leave the screen: use `PS2_SHADOW_MAP`, which works by itself |
 | `PS2_GODRAYS` | Light shafts through the water, blocked by buildings and rocks, broken into columns by the waves |
 | `PS2_REFLECTIONS` | The water's surface, seen from below, mirrors the seabed, buildings and the sub past the critical angle |
 | `PS2_GLINTS` | The sun's highlights on hulls and nearby buildings, none in shadow |
 | `PS2_WATER_COLOUR` | Things deeper than you get darker, shallower ones brighter, distant ones toward the water's hue |
 | `PS2_BLOOM` | A soft glow around bright parts |
-| `PS2_LAMPS` | Light from explosions and torpedo blasts on what is near them, and a faint glow in the water |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE`, `PS2_SHADOW_MAP_RANGE` |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
@@ -86,10 +102,11 @@ leave the HUD alone.
 | `PS2_SURFACE_WINDOW` | Looking up, the sky shows only within Snell's window straight above, its edge soft and bent by the waves (off by default) |
 | `PS2_HEADLIGHTS` | A cone of light from the sub's nose, placed from the player's own matrix (`scene.txt`'s `player` line), so it follows the sub even with the free-look camera (off by default) |
 | `PS2_DISTANCE_BLUR` | Far things a little blurred by the water (`PS2_DISTANCE_BLUR_START`; off by default) |
-| `PS2_TORPEDO_GLOW` | A small light that travels with each shot and torpedo once it has left the sub (off by default) |
 | `PS2_GODRAY_MAP` | Light shafts from the shadow map: each view ray is walked through the water at a quarter of the picture's size, and the map says where the sun gets through, so what is off the screen or behind the camera casts its shaft of shadow too; blurred, tinted and added (off by default) |
 | `PS2_LIGHT_TEMPORAL` | The lighting blended with the last frames', moved with the camera to where each point was then and held within what the current frame has around each pixel; the effects' noise then changes each frame and averages out (off by default) |
 | `PS2_SHADOW_NEAR` | A second, finer shadow map close to the camera (`PS2_SHADOW_NEAR_RANGE`), drawn over the far one inside its window and fading into it at its edge (off by default) |
+| `PS2_SHADOW_PLAYER` | The player's sub in a small fine map of its own (half a unit a texel), drawn from this frame's triangles just before the lighting, so its shadow on itself and on the seabed keeps up with it instead of trailing a frame behind (on by default). Its draws are told by lying wholly within 60 units of the player's matrix |
+| `PS2_WATER_STEADY` | The water's own colour, for absorption and murk, kept in a pixel from frame to frame and moved slowly toward the open water the picture shows; a frame that shows none (looking down at the seabed) keeps it (on by default) |
 
 `scene.txt` also gives each mission its own sea, from its title card or its label on the world map:
 Bermuda is clear, deep blue; the coast and the north are greener and murkier; the deep-sea missions
@@ -101,9 +118,93 @@ at the seabed or up at the surface). With the shadow map on, the screen-space sh
 they can only see what is on the screen, so they came and went as the camera turned. The map is drawn
 on several CPU threads.
 
+What keeps the shadows steady:
+- Each read of the map is compared with the height the point's own surface has there (its plane, from
+  a slope found on the side that lies flattest with the point), and the point is moved a little off its
+  surface along its normal. A wide soft-edge read over a slope or a curved hull no longer finds the
+  surface itself above the point, which had shaded it in stripes.
+- A side turned from the sun gives way to the game's own light only where what shades it is its own
+  thing; in the shadow of something standing well above it (a building over the seabed), it stays shaded,
+  so the far sides of bumps no longer show through a shadow in stripes.
+- The map keeps a cell's height when the camera could not see it (its top off the picture, where the game
+  draws nothing), so the shadows of buildings above or beside the view stay as you look down; a cell the
+  camera could see takes what was drawn there, or loses its height when nothing was. A change under one
+  unit is no change, so the map holds still and only changed tiles go up to the GPU (`PS2_SHADOW_STEADY`
+  sets the unit for tests).
+- Long slivers (over 100 units long and a two-hundredth of that wide) are left out of the map: one of
+  them cast a long line of shadow for a frame.
+- The shadows are worked out only for the pixels the effects read (a quarter of them at 3x and above),
+  then spread into the picture's copy. The log says now and then how long the map takes to draw, how long
+  a frame waited for it and how much went to the GPU.
+
 At 3x resolution and above, the lighting is worked out at half size (`PS2_LIGHT_HALF` overrides this).
 An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` shows each part on its own.
 `REPORT.md` describes how it works.
+
+**Smooth motion** (`PS2_SMOOTH`, 60 to 300; off by default)
+- The game still runs at 30 pictures a second; the PCSX2 renderer draws the pictures in between. Each
+  picture's GS data is kept, and for every vertex the runtime works out where it was in the picture
+  before, then draws the picture again with its vertices part of the way there (and the camera the
+  lighting uses part of the way too), by the clock, ending with the picture as the game drew it.
+- Where a vertex was: the game's camera for the world (the GS's X, Y and Z put back in the world by
+  the picture's camera and out again by the one before), the player's own matrix for the player's
+  sub, and the shape found the same in the picture before for whatever moves by itself (enemies,
+  shots). A corner the game's clipper made (on the near plane, or far off the screen) stays where it
+  is: it sits on the plane from picture to picture, not on the world. Corners
+  cut at the picture's edge move with the rest (held there, they sheared whatever hung on them);
+  `PS2_VU1_GUARD_BAND=6` has the game draw past its edges, so turning leaves no bare strip there (a
+  shape beyond the band is cut at the visible edge, so a narrow band leaves strips near the ground).
+- Only the game's 3D picture (packed vertices from its vector unit) moves. What the main CPU writes as
+  registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
+  60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
+  is too far to follow (a cut, a sudden turn) is shown as it is.
+- By the clock, drawings come on a grid at the screen's rate (never more than its refresh rate, read
+  from Windows), locked through the desktop compositor to land just after each refresh, and each is
+  as far along from the picture before to the held one as its time is into the game's frame: at 160 Hz
+  the 5.33 refreshes of a game frame each get a drawing that shows the motion as of that moment, and
+  the held picture comes whole as the next one starts (a game frame of delay). When drawings come late
+  the grid steps to every second or third refresh (80 or 53 a second at 160), so each stays on screen
+  as long as the others; back up after four seconds without trouble. The game's cadence is kept (the
+  last schedule's start a game frame on, nudged toward when this thread gets to the vertical blank).
+  Tests (`PS2_SMOOTH_DUMP`) still draw a fixed number per frame, at once.
+- The game's camera is checked against the scenery (shapes found the same in both pictures) and used
+  when it fits. When it does not, or none came, the camera's movement is measured from the scenery
+  itself; when that is not possible either, there is no picture in between. A download
+  or a register read in the middle of a picture sends what is held of it so far and keeps the picture
+  whole for its schedule; after the depth round trip it is shown as it is.
+- Only while the game shows a new picture every second refresh, and only as many pictures in between
+  as the card has time for (none when it has not). Menus, films and loading run as before.
+- Pictures are shown from the buffer the game draws into, so the real picture comes a refresh earlier
+  than the game would show it; it is still about one game frame behind, as any frame interpolation is.
+- `PS2_SMOOTH=60` is the simple mode: one picture halfway between the game's pictures, then the
+  game's own, always in that pattern (no grid). Not yet tried at full speed on a real card.
+- Passes over the whole picture stay in place: one reading either of the two shown buffers (a motion
+  blur laying the picture before over the new one).
+  The log counts them and describes the first few.
+- What the vector unit draws after the game has copied its finished picture aside (a film on the lens
+  with the picture painted on it), and whatever lies wholly at the near plane, stays where it is drawn;
+  the plane's depth is the middle one of the last fifteen pictures'. A shape found the same elsewhere
+  still goes by the camera when it stood where the camera says, or shares corners with the scenery
+  (tiles look alike; the ground's layers must move together).
+- Corners are placed by the camera halfway between the two pictures, not midway on the screen.
+- The game's own clipper (VU1, 0x2378) cuts at the exact sides of the picture, which left bare strips at its edges in the pictures
+  in between; with `PS2_VU1_GUARD_BAND` at 4 or more it cuts four times as far out (`PS2_VU1_GUARD_CUT=0`: as the game has it).
+- A corner that moves nearer or farther takes its texture's perspective (S, T, Q) with it; without that, textures on walls and the
+  seabed close to the camera lurched, up to 22 pixels in every picture in between.
+- Menus are 3D pictures too; the underwater effects now stay out of them (they are told from the sea by its coloured fog).
+- `PS2_SMOOTH=0` in switches.txt (the list in the switch tester: off, 60, 80, 160) turns it off while playing, and back
+  on, in a game started with it on.
+- The drifting specks in the water and small particles move with the camera like the scenery.
+- `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves
+  every drawing as a picture and draws them at once.
+
+**Gameplay**
+- The sonar ping (cross) reaches farther: `PS2_SONAR_RANGE`, in percent (200 in `switches.txt`, 100 the
+  original, 25 to 400). The ping is a cone that travels 300 units a frame for 14 frames (7 in the cave
+  missions) and outlines the buildings and rocks it touches; a second sweep finds enemies out to 4000
+  units. On its first frame (`CSN_LiveFunction`, `scene.txt`'s `sonar` line) it is given that much
+  longer to live and that much more range, so both reach farther at the same speed. Needs a rebuild,
+  and takes effect at the next start.
 
 **HD textures**
 - All of the game's textures enlarged 4x and saved as BC7 DDS files with mipmaps. Light, glow and

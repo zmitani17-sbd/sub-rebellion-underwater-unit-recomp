@@ -1,10 +1,11 @@
 # Sub Rebellion on ps2-native-recomp: playable, with enhancements
 
-This folder holds a second, separate port of Sub Rebellion (USA, `SLUS-20548`). It is built with
-[ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, a different
-toolkit from the PS2Recomp work in the rest of this repo. With the changes here the game plays
-from start to finish on Windows. On a Ryzen 7 9800X3D with a Radeon RX 9070 XT, it holds a
-steady 60 fps at 8x internal resolution, 3440x1440 (21:9), on the PCSX2 renderer with Direct3D 12.
+This is the playable version: how to set it up, what every switch does, and how it works underneath. For what the project is
+and how it performs, see the [front page](../README.md).
+
+It is built with [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, plus the changes in
+`toolkit-changes.patch`. New here? Read "Setting it up", then the tables of switches. The long lists after them are technical
+notes.
 
 **No game data is in this folder.** That means no disc, no saves, no code generated from the game's
 executable and no textures. You need your own disc. The HD texture pack is made from your own disc
@@ -16,7 +17,7 @@ with the tools in `texture-pack/`.
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
 | `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
-| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Test station.cmd` (started once, it rebuilds the game and replays recorded runs by itself from a list, on copies; P pauses it, Q or closing its window stops it), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
 
@@ -263,9 +264,14 @@ python makepack.py fromdisc hd-textures soft-names.txt --model mix0.25.onnx --lo
   Direct3D 11 hasn't been run.
 - The guard band was checked by comparing pictures with shadows off: with the band, under 0.5% of
   pixels differ, and the shadow map's heights show no stray triangles.
-- The newest switches (window overhead, headlights, distance blur, torpedo glow, film aspect, the
-  guard band, the 4096 map, soft shadows, map shafts, temporal smoothing and the near map) have only
-  run in automated tests here so far.
+- Recorded runs are replayed with the shadows drawn alone, and every frame is compared with the one before it, the camera's own
+  movement taken out. In 6,800 frames of one run of mission 1, about 20 sudden jumps came down to 5 places: one fault, since
+  fixed, and four that were camera or object motion. Mission 3 was looked at the same way for 400 frames, above and below the
+  water.
+- Smooth motion at 80 and 160 with shadows: no flashing in replays of one scene that place pictures by the clock, as the PC does.
+- Speed on the Ryzen 7 9800X3D and RX 9070 XT, everything on, 3x, about 30 seconds each: 158 to 160 pictures a second at 160 with
+  the shadow map and with rays, 79 to 80 at 80.
+- Not checked yet: the other missions frame by frame, smooth motion above 3x since its last changes, and any other graphics card.
 
 ## Licences
 

@@ -6819,7 +6819,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..b65984b 100644
+index 375ba70..d9ebcca 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6888,7 +6888,7 @@ index 375ba70..b65984b 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2113 @@ struct Guard
+@@ -599,10 +623,2134 @@ struct Guard
  };
  Guard g_guard;
  
@@ -6924,6 +6924,7 @@ index 375ba70..b65984b 100644
 +		u16 x, y;
 +		u32 z;
 +		u64 key;     // its texture coordinates (ST or UV), else its colour
++		u32 st;      // byte offset of its packed S, T, Q in the frame's data, UINT32_MAX: none (UV, no texture, register format)
 +	};
 +	struct Group
 +	{
@@ -6980,6 +6981,7 @@ index 375ba70..b65984b 100644
 +	bool g_have_prev = false;
 +	PathParse g_parse[4];
 +	// (TEST until the game sets it: a depth test, greater or equal, as every 3D game draws; after a state is loaded it may not for long)
++	u32 g_st_at = UINT32_MAX;
 +	u64 g_prim = 0, g_tex0[2] = {}, g_frame[2] = {}, g_test[2] = {0x50000, 0x50000}, g_rgba = 0, g_st = 0, g_uv = 0;
 +	bool g_need_group = true;
 +	int g_group_path = 0;
@@ -7204,7 +7206,7 @@ index 375ba70..b65984b 100644
 +		const bool tme = (g_prim >> 4) & 1;
 +		const bool fst = (g_prim >> 8) & 1;
 +		const u64 key = !tme ? g_rgba : (fst ? g_uv : g_st);
-+		f.verts.push_back({offset, format, x, y, z, key});
++		f.verts.push_back({offset, format, x, y, z, key, (format == kPackedXyz || format == kPackedXyzf) && g_st_at < offset && offset - g_st_at <= 64 ? g_st_at : UINT32_MAX});
 +		f.groups.back().count++;
 +		f.targets[static_cast<u32>(g_frame[(g_prim >> 9) & 1] & 0x1FF)]++;
 +	}
@@ -7216,7 +7218,7 @@ index 375ba70..b65984b 100644
 +		{
 +			case 0x00: g_prim = v & 0x7FF; g_need_group = true; break;
 +			case 0x01: g_rgba = v & 0xFFFFFFFFull; break;
-+			case 0x02: g_st = v; break;
++			case 0x02: g_st = v; g_st_at = UINT32_MAX; break;
 +			case 0x03: g_uv = v & 0x3FFF3FFFull; break;
 +			case 0x04: case 0x0C: add_vertex(f, offset, kRegXyzf, static_cast<u16>(v), static_cast<u16>(v >> 16), static_cast<u32>((v >> 32) & 0xFFFFFF)); break;
 +			case 0x05: case 0x0D: add_vertex(f, offset, kRegXyz, static_cast<u16>(v), static_cast<u16>(v >> 16), static_cast<u32>(v >> 32)); break;
@@ -7279,7 +7281,7 @@ index 375ba70..b65984b 100644
 +				{
 +					case 0x0: g_prim = lo & 0x7FF; g_need_group = true; break;
 +					case 0x1: g_rgba = (lo & 0xFF) | ((lo >> 24) & 0xFF00) | ((hi & 0xFF) << 16) | (((hi >> 32) & 0xFF) << 24); break;
-+					case 0x2: g_st = lo; break;
++					case 0x2: g_st = lo; g_st_at = offset; break;
 +					case 0x3: g_uv = (lo & 0x3FFF) | (((lo >> 32) & 0x3FFF) << 16); break;
 +					case 0x4: case 0xC:
 +						add_vertex(f, offset, kPackedXyzf, static_cast<u16>(lo), static_cast<u16>(lo >> 32), static_cast<u32>((hi >> 4) & 0xFFFFFF));
@@ -8191,7 +8193,8 @@ index 375ba70..b65984b 100644
 +						// a corner cut at the lens: beyond it the shape went on, so it may move out from the middle but not in (that would
 +						// leave the picture bare below it)
 +						const double hx = half_x[i] / 16.0 - now.cx, hy = half_y[i] / 16.0 - now.cy, vx = v.x / 16.0 - now.cx, vy = v.y / 16.0 - now.cy;
-+						if (lens_way == 2 || hx * hx + hy * hy < vx * vx + vy * vy)
++						// only where it would come into the picture: held, it drags the texture of all that hangs on it
++						if (lens_way == 2 || (hx * hx + hy * hy < vx * vx + vy * vy && std::fabs(hx) < 1.05 * now.fx && std::fabs(hy) < 1.05 * now.fy))
 +						{
 +							half_x[i] = v.x;
 +							half_y[i] = v.y;
@@ -8431,6 +8434,24 @@ index 375ba70..b65984b 100644
 +				const double z = static_cast<double>(g_fz[i]) + (static_cast<double>(v.z) - static_cast<double>(g_fz[i])) * t;
 +				write_vertex(g_work, v, static_cast<u16>(std::clamp(std::lround(x), 0L, 65535L)), static_cast<u16>(std::clamp(std::lround(y), 0L, 65535L)),
 +					static_cast<u32>(std::clamp(std::llround(z), 0LL, 4294967295LL)));
++				// its texture goes with it: S, T and Q are the texture's place over the corner's distance, and the distance changed too. Left as
++				// they were, the texture crept over a wall or the ground, the more the nearer it is (Z is one over the distance, but for ka)
++				if (v.st != UINT32_MAX && g_cam_held.ok)
++				{
++					const double nearer = (z - g_cam_held.ka) / (static_cast<double>(v.z) - g_cam_held.ka);
++					if (nearer > 0.1 && nearer < 10.0)
++					{
++						const u8* const src = reinterpret_cast<const u8*>(f.data.data()) + v.st;
++						u8* const dst = reinterpret_cast<u8*>(g_work.data()) + v.st;
++						for (int j = 0; j < 3; j++)
++						{
++							float c;
++							std::memcpy(&c, src + j * 4, 4);
++							c = static_cast<float>(c * nearer);
++							std::memcpy(dst + j * 4, &c, 4);
++						}
++					}
++				}
 +			}
 +			data = &g_work;
 +		}
@@ -9002,7 +9023,7 @@ index 375ba70..b65984b 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2753,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2774,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -9015,7 +9036,7 @@ index 375ba70..b65984b 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2766,7 @@ void gif_reset()
+@@ -635,6 +2787,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -9023,7 +9044,7 @@ index 375ba70..b65984b 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2775,7 @@ void reset(bool power_on)
+@@ -643,6 +2796,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -9031,7 +9052,7 @@ index 375ba70..b65984b 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2785,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2806,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -9046,7 +9067,7 @@ index 375ba70..b65984b 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2801,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2822,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -9067,7 +9088,7 @@ index 375ba70..b65984b 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2823,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2844,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -9075,7 +9096,7 @@ index 375ba70..b65984b 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2840,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2861,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -9083,7 +9104,7 @@ index 375ba70..b65984b 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2848,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2869,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -9091,7 +9112,7 @@ index 375ba70..b65984b 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2856,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2877,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -9119,7 +9140,7 @@ index 375ba70..b65984b 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2940,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2961,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -9131,7 +9152,7 @@ index 375ba70..b65984b 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2953,7 @@ void wait_idle()
+@@ -785,6 +2974,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -9139,7 +9160,7 @@ index 375ba70..b65984b 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3064,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3085,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -9147,7 +9168,7 @@ index 375ba70..b65984b 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3099,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3120,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -9155,7 +9176,7 @@ index 375ba70..b65984b 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3127,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3148,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -9163,7 +9184,7 @@ index 375ba70..b65984b 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3161,26 @@ BackendStats stats()
+@@ -989,8 +3182,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -9190,7 +9211,7 @@ index 375ba70..b65984b 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3190,7 @@ void close()
+@@ -1000,7 +3211,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

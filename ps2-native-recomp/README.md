@@ -189,6 +189,8 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
 - Corners are placed by the camera halfway between the two pictures, not midway on the screen.
 - The game's own clipper (VU1, 0x2378) cuts at the exact sides of the picture, which left bare strips at its edges in the pictures
   in between; with `PS2_VU1_GUARD_BAND` at 4 or more it cuts four times as far out (`PS2_VU1_GUARD_CUT=0`: as the game has it).
+- A corner that moves nearer or farther takes its texture's perspective (S, T, Q) with it; without that, textures on walls and the
+  seabed close to the camera lurched, up to 22 pixels in every picture in between.
 - Menus are 3D pictures too; the underwater effects now stay out of them (they are told from the sea by its coloured fog).
 - `PS2_SMOOTH=0` in switches.txt (the list in the switch tester: off, 60, 80, 160) turns it off while playing, and back
   on, in a game started with it on.

@@ -53,14 +53,11 @@ $Steps = @(
     (Step 'Light ripples on everything' ([ordered]@{ PS2_CAUSTICS_WORLD = '35' }) "The ripples also on buildings and objects, not only the ground.`r`nWatch for: ripples that slide over objects in the wrong direction, flicker."),
     (Step 'Light rays from the surface' ([ordered]@{ PS2_GODRAYS = '45' }) "Beams of light coming down through the water.`r`nWatch for: visible seams or lines inside the rays, rays that flicker or pop as you turn."),
     (Step 'Water absorbs colour with distance' ([ordered]@{ PS2_ABSORPTION = '40' }) "Far things lose red and get bluer, like real water.`r`nWatch for: the whole picture changing colour when you fire, turn or look up and down."),
-    (Step 'Murk (haze with distance)' ([ordered]@{ PS2_MURK = '25' }) "Distant things fade into the water's colour.`r`nWatch for: haze that changes colour or brightness suddenly."),
     (Step 'Shimmer' ([ordered]@{ PS2_SHIMMER = '40' }) "A slight wobble of distant things, like heat haze.`r`nWatch for: a ghost outline or doubling around the sub or near objects."),
     (Step 'Surroundings in reflections' ([ordered]@{ PS2_REFLECTION_FILL = '80' }) "Reflections also show things that are off screen.`r`nWatch for: ghostly mirror images, reflections of things that are not there."),
     (Step "The sub's lamps glow" ([ordered]@{ PS2_SUB_LIGHTS = '140' }) "The sub's yellow lamps stay bright in dark places, with a glow.`r`nWatch for: yellow blobs on menus or the HUD (open the pause menu and the base menu), lamps flickering."),
-    (Step 'Shadows (screen-space)' ([ordered]@{ PS2_SHADOWS = '80' }) "Shadows worked out from the picture itself.`r`nWatch for: a grid or stripes in shadows, shadows that flicker at the edges of the screen."),
-    (Step 'Shadow map' ([ordered]@{ PS2_SHADOWS = '80'; PS2_SHADOW_MAP = '100'; PS2_VU1_GUARD_BAND = '4' }) "Proper sun shadows from the game's own geometry, including the sub's own shadow.`r`nRESTART THE GAME for this step: part of it (PS2_VU1_GUARD_BAND) only takes effect at start.`r`nWatch for: stripes, shadows that move or vanish when you pan the camera, frame drops."),
+    (Step 'Shadows' ([ordered]@{ PS2_SHADOW_MAP = '100' }) "Sun shadows from the game's own geometry, including the sub's own shadow.`r`nWatch for: stripes, shadows that move or vanish when you pan the camera, frame drops."),
     (Step 'Extra: sub headlights' ([ordered]@{ PS2_HEADLIGHTS = '60' }) "A beam of light from the sub's nose. Experimental, off in both sets.`r`nWatch for: a beam in the wrong place, flicker." $true),
-    (Step 'Extra: distant blur' ([ordered]@{ PS2_DISTANCE_BLUR = '40' }) "Far things slightly blurred. Experimental.`r`nWatch for: blur on near things or the HUD." $true),
     (Step 'Extra: bright window overhead' ([ordered]@{ PS2_SURFACE_WINDOW = '60' }) "A bright circle of sky when looking up at the surface. Experimental.`r`nWatch for: the window in the wrong place, hard edges." $true),
     (Step 'Extra: smoother effect edges' ([ordered]@{ PS2_LIGHT_TEMPORAL = '60' }) "Blends the lighting over frames for smoother edges. Experimental.`r`nWatch for: ghosting or smearing when moving." $true)
 )
@@ -72,9 +69,8 @@ $Effects = @(
     (Fx 'Crease shading' 'PS2_AO' '50'), (Fx 'Water tint' 'PS2_WATER_COLOUR' '50'), (Fx 'Glow on bright things' 'PS2_BLOOM' '30'),
     (Fx 'Reflections' 'PS2_REFLECTIONS' '50'), (Fx 'Sun highlights' 'PS2_GLINTS' '70'), (Fx 'Light ripples' 'PS2_CAUSTICS' '80'),
     (Fx 'Ripples on everything' 'PS2_CAUSTICS_WORLD' '35'), (Fx 'Light rays (added)' 'PS2_GODRAYS' '45'), (Fx 'Absorption' 'PS2_ABSORPTION' '40'),
-    (Fx 'Murk' 'PS2_MURK' '25'), (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
-    (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Shadows (the map needs these too)' 'PS2_SHADOWS' '80'),
-    (Fx 'Shadow map' 'PS2_SHADOW_MAP' '100'), (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'), (Fx 'Extra: distant blur' 'PS2_DISTANCE_BLUR' '40'),
+    (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
+    (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Shadows' 'PS2_SHADOW_MAP' '100'), (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'),
     (Fx 'Extra: window overhead' 'PS2_SURFACE_WINDOW' '60'), (Fx 'Extra: smoother edges' 'PS2_LIGHT_TEMPORAL' '60')
 )
 

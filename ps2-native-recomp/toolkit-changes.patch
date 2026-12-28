@@ -3453,7 +3453,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..7382e3e 100644
+index 98483f2..0a62363 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,20 @@
@@ -3505,7 +3505,7 @@ index 98483f2..7382e3e 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +115,1982 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +115,1987 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3581,6 +3581,7 @@ index 98483f2..7382e3e 100644
 +	u32 s_frame_fog = 0, s_frame_fog_draws = 0; // this frame's (the fogged draws' most common colour)
 +	float s_fog_rgb[3] = {}; // the faded colour
 +	u32 s_fog_frame = 0xffffffffu, s_fog_seen = 0, s_frame_fog_last = 0;
++	u32 s_sea_seen = 0; // the last frame whose fog had a colour (the menus' is black): only then is the picture one of the sea
 +
 +	struct SceneInfo
 +	{
@@ -3681,6 +3682,8 @@ index 98483f2..7382e3e 100644
 +			s.headlights = EnvPercent("PS2_HEADLIGHTS", 0.0f);
 +			s.blur_start = EnvNumber("PS2_DISTANCE_BLUR_START", 1200.0f, 50.0f, 50000.0f);
 +			s.shadow_map = EnvPercent("PS2_SHADOW_MAP", 0.0f) > 0.0f;
++			if (s.shadow_map && !(s.shadows > 0.0f))
++				s.shadows = 0.8f; // the map alone is enough: PS2_SHADOWS then only says how dark
 +			s.shadow_map_size = static_cast<int>(EnvNumber("PS2_SHADOW_MAP_SIZE", 2048.0f, 256.0f, 4096.0f));
 +			s.shadow_softness = EnvNumber("PS2_SHADOW_SOFTNESS", 100.0f, 0.0f, 400.0f) / 100.0f;
 +			s.shadow_near = static_cast<int>(EnvNumber("PS2_SHADOW_NEAR", 0.0f, 0.0f, 4096.0f));
@@ -3771,6 +3774,8 @@ index 98483f2..7382e3e 100644
 +				for (int i = 0; i < 3; i++)
 +					s_fog_rgb[i] = fresh ? target[i] : s_fog_rgb[i] + (target[i] - s_fog_rgb[i]) * 0.2f;
 +				s_fog_seen = s_scene.frames;
++				if (f != 0)
++					s_sea_seen = s_scene.frames;
 +				const u32 used = static_cast<u32>(std::lround(s_fog_rgb[0])) | (static_cast<u32>(std::lround(s_fog_rgb[1])) << 8) |
 +				                 (static_cast<u32>(std::lround(s_fog_rgb[2])) << 16);
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
@@ -5488,7 +5493,7 @@ index 98483f2..7382e3e 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7124,147 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7129,158 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5547,7 +5552,7 @@ index 98483f2..7382e3e 100644
 +					 (src && src->m_from_target == s_ao.rt)) &&
 +				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
 +		{
-+			const LightSwitches& sw = Switches();
++			LightSwitches sw = Switches();
 +			s_ao.trigger = (src && src->m_from_target == s_ao.rt) ? 1 : (m_vt.m_primclass == GS_SPRITE_CLASS ? 2 : 3);
 +			{
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
@@ -5569,6 +5574,15 @@ index 98483f2..7382e3e 100644
 +			p[31] = std::min(sw.streaks, 0.999f) + std::floor(sw.ray_density * 100.0f); // the columns' density rides in the whole part
 +			bool under = false;
 +			const bool scene_ok = SceneConstants(p, size, scale);
++			// the menus are 3D pictures too (the base's pipes and screens, the turning globe), with a camera and a sun of their own, but they
++			// are no sea: the water's tint and the rest of the underwater light came and went there. A place under the sea is drawn with fog
++			// of the water's colour, a menu's is black. Half a second without any (a cut, a picture with nothing far away) is not yet a menu
++			const bool sea = s_sea_seen != 0 && s_scene.frames - s_sea_seen <= 30;
++			if (scene_ok && !sea && sw.debug == 0)
++			{
++				sw.water = sw.shadows = sw.rays = sw.reflections = sw.glints = sw.caustics = sw.caustics_world = sw.sub_lights = 0.0f;
++				sw.absorption = sw.murk = sw.shimmer = sw.blur = sw.window = sw.headlights = 0.0f;
++			}
 +			if (scene_ok)
 +			{
 +				under = p[30] > 0.0f; // shafts, the surface's mirror and caustics are for a camera under the water
@@ -5611,6 +5625,8 @@ index 98483f2..7382e3e 100644
 +			const bool shadow_map = shadow_on && ShadowReady();
 +			if (shadow_map)
 +				p[14] = -p[14];
++			else if (shadow_on)
++				p[4] = 0.0f; // the map's first picture is still being made: none yet, not the ones worked out from the screen (they flicker)
 +			if (scene_ok && sw.temporal > 0.0f && sw.debug == 0)
 +				p[1] = -std::max(p[1], 0.01f);
 +			// the shafts from the sun's map take the place of those worked out on the screen (LightScene draws them)
@@ -5636,7 +5652,7 @@ index 98483f2..7382e3e 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7785,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +7801,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5663,7 +5679,7 @@ index 98483f2..7382e3e 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7918,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +7934,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5678,7 +5694,7 @@ index 98483f2..7382e3e 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12433,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12449,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -6741,7 +6757,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..a691622 100644
+index 375ba70..14894e9 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6810,7 +6826,7 @@ index 375ba70..a691622 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2109 @@ struct Guard
+@@ -599,10 +623,2092 @@ struct Guard
  };
  Guard g_guard;
  
@@ -7742,12 +7758,19 @@ index 375ba70..a691622 100644
 +			}
 +			// the middle one of the last fifteen pictures': the plane does not move, but a single picture can hold something nearer than it
 +			// (what is drawn onto the lens), and by that one's measure nothing on the plane would count as there
++			// Only what is as near as a lens is (25 units; the player's sub is over a hundred away) tells where the plane is: in open water
++			// the sub is the nearest thing there is, and by its measure half of its hull lay on the lens and stood still while the rest
++			// moved. The plane found last holds until something is cut at it again
 +			static std::vector<u32> tops;
-+			if (top > 0)
++			if (top > 0 && static_cast<double>(top) > now.ka + now.kb / 25.0)
 +			{
 +				tops.push_back(top);
 +				if (tops.size() > 15)
 +					tops.erase(tops.begin());
++			}
++			top = 0;
++			if (!tops.empty())
++			{
 +				std::vector<u32> sorted = tops;
 +				std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2), sorted.end());
 +				top = sorted[sorted.size() / 2];
@@ -7897,8 +7920,7 @@ index 375ba70..a691622 100644
 +		std::vector<Own> own;
 +		std::unordered_set<u64> standing;
 +		const auto place = [](const Vertex& v) { return (static_cast<u64>(v.x) << 48 | static_cast<u64>(v.y) << 32 | v.z); };
-+		std::vector<double> cam_x, cam_y, cam_z, half_x, half_y, half_z, own_from;
-+		bool unsure = false;
++		std::vector<double> cam_x, cam_y, cam_z, half_x, half_y, half_z;
 +		// the corners of the picture before by where they were (cells of a pixel), made when first asked for
 +		std::unordered_map<u32, std::vector<u32>> corners;
 +		const auto was_there = [&](double x, double y, double z) {
@@ -7989,6 +8011,15 @@ index 375ba70..a691622 100644
 +			for (u32 i = 0; on_lens && i < g.count; i++)
 +				on_lens = b.verts[g.first + i].z >= near_z;
 +			on_lens = on_lens || (packed && static_cast<size_t>(&g - b.groups.data()) > copied);
++			// bubbles streaming past right in front of the camera cross a tenth of the picture and more between two pictures, and which is
++			// which cannot be told: they stay where they are for the halfway picture instead of doubling up
++			if (particle && !on_lens)
++			{
++				u32 nearest = 0;
++				for (u32 i = 0; i < g.count; i++)
++					nearest = std::max(nearest, b.verts[g.first + i].z);
++				on_lens = static_cast<double>(nearest) > now.ka + now.kb / 60.0;
++			}
 +			const bool three_d = cameras && (g.depth || !g.flat || particle) && g.fbp == main_fbp && !reads_picture && !on_lens && (packed || speck) && !beyond;
 +			// what these rules kept in place that would have moved: said the first times, and counted
 +			if (packed && !beyond && cameras && (g.depth || !g.flat) && g.fbp == main_fbp && reads_picture && b.targets.count(static_cast<u32>(g.tex_page)) == 0)
@@ -8014,7 +8045,6 @@ index 375ba70..a691622 100644
 +				half_z.assign(g.count, 0.0);
 +				camera_ok = true;
 +				double world[4];
-+				unsure = false;
 +				// the player's sub: every vertex within 45 units of the player in this picture's world (not a particle: the bubbles it leaves
 +				// stay where they are in the water)
 +				if (players && !particle && !speck)
@@ -8030,35 +8060,6 @@ index 375ba70..a691622 100644
 +						}
 +						const double dx = world[0] - now.pl[12], dy = world[1] - now.pl[13], dz = world[2] - now.pl[14];
 +						player_group = dx * dx + dy * dy + dz * dz < 45.0 * 45.0;
-+					}
-+					// the seabed and the rocks it brushes past are as near: what its corners were in the picture before tells them apart. Those
-+					// that were where standing scenery would have been outnumber those that were where the sub's would: scenery
-+					if (player_group)
-+					{
-+						u32 stood = 0, rode = 0;
-+						own_from.assign(g.count * 3, 0.0);
-+						bool plain = true;
-+						for (u32 i = 0; i < g.count; i++)
-+						{
-+							const Vertex& v = b.verts[g.first + i];
-+							double x, y, z, local[4], was[4];
-+							if (!to_world(now, v.x, v.y, v.z, world))
-+								continue;
-+							if (to_gs(before, world, x, y, z))
-+								stood += was_there(x, y, z);
-+							row_times(world, now.plinv, local);
-+							row_times(local, before.pl, was);
-+							if (to_gs(before_sent, was, x, y, z))
-+								rode += was_there(x, y, z);
-+							plain = plain && to_gs(half, world, own_from[i * 3], own_from[i * 3 + 1], own_from[i * 3 + 2]);
-+							own_from[i * 3] = 2.0 * std::clamp(own_from[i * 3], 0.0, 65535.0) - v.x;
-+							own_from[i * 3 + 1] = 2.0 * std::clamp(own_from[i * 3 + 1], 0.0, 65535.0) - v.y;
-+							own_from[i * 3 + 2] = 2.0 * std::clamp(own_from[i * 3 + 2], 0.0, 4278190079.0) - v.z;
-+						}
-+						if (stood > rode)
-+							player_group = false;
-+						else if (plain && rode * 2 < g.count)
-+							unsure = true; // cut otherwise than before, so found in neither: its neighbours decide (below)
 +					}
 +				}
 +				for (u32 i = 0; i < g.count && camera_ok; i++)
@@ -8219,8 +8220,6 @@ index 375ba70..a691622 100644
 +					o.from.insert(o.from.end(), {half_x[i], half_y[i], half_z[i]});
 +				own.push_back(std::move(o));
 +			}
-+			else if (player_group && camera_ok && unsure)
-+				own.push_back({g.first, g.count, own_from});
 +			else if (camera_ok && !player_group)
 +				for (u32 i = 0; i < g.count; i++)
 +					standing.insert(place(b.verts[g.first + i]));
@@ -8920,7 +8919,7 @@ index 375ba70..a691622 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2749,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2732,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -8933,7 +8932,7 @@ index 375ba70..a691622 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2762,7 @@ void gif_reset()
+@@ -635,6 +2745,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -8941,7 +8940,7 @@ index 375ba70..a691622 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2771,7 @@ void reset(bool power_on)
+@@ -643,6 +2754,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -8949,7 +8948,7 @@ index 375ba70..a691622 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2781,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2764,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -8964,7 +8963,7 @@ index 375ba70..a691622 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2797,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2780,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -8985,7 +8984,7 @@ index 375ba70..a691622 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2819,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2802,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -8993,7 +8992,7 @@ index 375ba70..a691622 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2836,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2819,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -9001,7 +9000,7 @@ index 375ba70..a691622 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2844,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2827,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -9009,7 +9008,7 @@ index 375ba70..a691622 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2852,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2835,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -9037,7 +9036,7 @@ index 375ba70..a691622 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2936,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2919,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -9049,7 +9048,7 @@ index 375ba70..a691622 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2949,7 @@ void wait_idle()
+@@ -785,6 +2932,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -9057,7 +9056,7 @@ index 375ba70..a691622 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3060,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3043,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -9065,7 +9064,7 @@ index 375ba70..a691622 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3095,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3078,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -9073,7 +9072,7 @@ index 375ba70..a691622 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3123,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3106,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -9081,7 +9080,7 @@ index 375ba70..a691622 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3157,26 @@ BackendStats stats()
+@@ -989,8 +3140,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -9108,7 +9107,7 @@ index 375ba70..a691622 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3186,7 @@ void close()
+@@ -1000,7 +3169,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

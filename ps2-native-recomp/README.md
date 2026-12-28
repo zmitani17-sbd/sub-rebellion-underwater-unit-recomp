@@ -83,7 +83,7 @@ leave the HUD alone.
 | Switch | Effect |
 |---|---|
 | `PS2_AO` | Ambient occlusion: soft shading in creases and where things meet |
-| `PS2_SHADOWS` | Shadows from the game's sun. Buildings, rocks, the sub and enemies shade what lies behind them |
+| `PS2_SHADOWS` | Shadows from the game's sun. Buildings, rocks, the sub and enemies shade what lies behind them. Worked out from the picture alone, so they come and go as things leave the screen: use `PS2_SHADOW_MAP`, which works by itself |
 | `PS2_GODRAYS` | Light shafts through the water, blocked by buildings and rocks, broken into columns by the waves |
 | `PS2_REFLECTIONS` | The water's surface, seen from below, mirrors the seabed, buildings and the sub past the critical angle |
 | `PS2_GLINTS` | The sun's highlights on hulls and nearby buildings, none in shadow |
@@ -187,6 +187,7 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   still goes by the camera when it stood where the camera says, or shares corners with the scenery
   (tiles look alike; the ground's layers must move together).
 - Corners are placed by the camera halfway between the two pictures, not midway on the screen.
+- Menus are 3D pictures too; the underwater effects now stay out of them (they are told from the sea by its coloured fog).
 - `PS2_SMOOTH=0` in switches.txt (the list in the switch tester: off, 60, 80, 160) turns it off while playing, and back
   on, in a game started with it on.
 - The drifting specks in the water and small particles move with the camera like the scenery.

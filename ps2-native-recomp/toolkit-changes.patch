@@ -3453,7 +3453,7 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..0a62363 100644
+index 98483f2..e6700b0 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,20 @@
@@ -3505,7 +3505,7 @@ index 98483f2..0a62363 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +115,1987 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +115,1991 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -4013,7 +4013,7 @@ index 98483f2..0a62363 100644
 +		const ShadowMapState& m = s_shadow;
 +		{
 +			float out[9];
-+			bool ok = true;
++			bool ok = true, sea = true;
 +			for (int k = 0; k < 3 && ok; k++)
 +			{
 +				const GSVertex& g = *corner[k];
@@ -4040,6 +4040,10 @@ index 98483f2..0a62363 100644
 +				}
 +				const float x = nx * zf / m.px;
 +				const float y = ny * zf / m.py;
++				// the sea's surface (height 0; the corners come out a unit or two off): the sun shines through it, so it casts no shadow. The
++				// piece of it over the camera laid a dark band over the seabed and the buildings that went along with every turn
++				const float* const v = s_scene.view;
++				sea = sea && std::fabs((x - v[12]) * v[4] + (y - v[13]) * v[5] + (zf - v[14]) * v[6]) < 3.0f;
 +				for (int a = 0; a < 3; a++)
 +					out[k * 3 + a] = x * m.axis[a][0] + y * m.axis[a][1] + zf * m.axis[a][2] + m.axis[a][3];
 +			}
@@ -4065,7 +4069,7 @@ index 98483f2..0a62363 100644
 +					std::fprintf(stderr, "[shadow draw] frame %u: a sliver %.0f long, %.2f wide, left out\n", s_scene.frames, longest, width);
 +				return thin;
 +			};
-+			if (ok && !far_apart(0, 1) && !far_apart(1, 2) && !far_apart(2, 0) && !sliver())
++			if (ok && !sea && !far_apart(0, 1) && !far_apart(1, 2) && !far_apart(2, 0) && !sliver())
 +			{
 +				s_shadow.tris.insert(s_shadow.tris.end(), out, out + 9);
 +				for (int k = 0; k < 3; k++)
@@ -5493,7 +5497,7 @@ index 98483f2..0a62363 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7129,158 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7133,158 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5652,7 +5656,7 @@ index 98483f2..0a62363 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7801,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +7805,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5679,7 +5683,7 @@ index 98483f2..0a62363 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7934,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +7938,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5694,7 +5698,7 @@ index 98483f2..0a62363 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12449,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12453,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -6336,7 +6340,7 @@ index c245f34..b862cda 100644
  	VkDescriptorSet m_utility_descriptor_set = VK_NULL_HANDLE;
  
 diff --git a/recomp/vurecomp_gen.cpp b/recomp/vurecomp_gen.cpp
-index de8f71f..4528a3c 100644
+index de8f71f..ff1c989 100644
 --- a/recomp/vurecomp_gen.cpp
 +++ b/recomp/vurecomp_gen.cpp
 @@ -172,7 +172,9 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode
@@ -6367,6 +6371,18 @@ index de8f71f..4528a3c 100644
          const Lower &l = lowers[pc];
          std::string body;
          const bool hop_here = hops_interp(pc);
+@@ -1333,6 +1343,11 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+             body += "vu::interpret(1, " + addr(pc) + "); return; ";
+         } else {
+             if (const auto kb = keep_bk.find(pc); kb != keep_bk.end()) body += std::format("next_bk = r.vi[{}]; ", kb->second);
++            if (p.unit == 1) {
++                // the clipper's sides moved out with the guard band (ps2/vu_ops.hpp, clipper_edge)
++                if (const int edge = ps2::vuops::clipper_edge(p.code.data(), pc, kMask))
++                    body += edge == 1 ? "clipper_scale(mem, r.vi[9], 3u, false); " : "clipper_scale(mem, r.vi[9], r.vi[7], true); ";
++            }
+             std::string lcode = l.code, ucode = u.pre;
+             // ITOF where the body's MXCSR holds for certain: one conversion (vitofd). FTOI of a register that is kept as an operand: nothing to clean.
+             if (lazy && daz_in[pc]) replace_all(ucode, "vitof(", "vitofd(");
 diff --git a/runtime/include/ps2/generated.hpp b/runtime/include/ps2/generated.hpp
 index 5134fe7..04582b3 100644
 --- a/runtime/include/ps2/generated.hpp
@@ -6417,7 +6433,7 @@ index 7c15e7a..cb24c97 100644
  // bit 0: edge antialiasing.
  // bit 2: sharp enlargement (cubic plus light contrast-adaptive sharpening), the other two bits are not used with it.
 diff --git a/runtime/include/ps2/vu_ops.hpp b/runtime/include/ps2/vu_ops.hpp
-index 4275688..9d554bc 100644
+index 4275688..6a41378 100644
 --- a/runtime/include/ps2/vu_ops.hpp
 +++ b/runtime/include/ps2/vu_ops.hpp
 @@ -19,7 +19,9 @@
@@ -6430,7 +6446,7 @@ index 4275688..9d554bc 100644
  #include <set>
  #include <vector>
  
-@@ -1321,6 +1323,89 @@ PS2_VU_INLINE std::uint32_t vclip_value(const Vu0Regs &r, const Reg128 &s, std::
+@@ -1321,6 +1323,135 @@ PS2_VU_INLINE std::uint32_t vclip_value(const Vu0Regs &r, const Reg128 &s, std::
  #endif
  }
  
@@ -6464,6 +6480,52 @@ index 4275688..9d554bc 100644
 +        if ((op >= 0x10 && op <= 0x13) || op == 0x1C) return op == 0x12 && (lo & 0xFFFFFFu) == 0x03FFFFu;
 +    }
 +    return false;
++}
++
++// The clipper itself (Sub Rebellion's, at 0x2378 of its VU1 code): it cuts a triangle that reaches behind the camera or past the guard band
++// at the exact sides of the view, so of a rock right beside the camera nothing is left beyond the picture's edge, and a picture between two
++// frames (PS2_SMOOTH), looking a little past it, shows a bare strip there. Its three corners lie at VI9 (three quadwords each, the position
++// in the view's x, y, z, w first), the cut shape's VI7 corners the same way at VI9 + 24 when it is done. With x and y made smaller on the
++// way in and as much larger on the way out, its sides stand that many times farther out; near and far are as they were. The factor is the
++// guard band's largest power of two (exact in floating point): 4 for a band of 4 to 6. PS2_VU1_GUARD_CUT=0 leaves the clipper alone.
++inline float vu1_clipper_reach() {
++    static const float reach = [] {
++        const char *text = std::getenv("PS2_VU1_GUARD_CUT");
++        if (text && std::strcmp(text, "0") == 0) return 1.0f;
++        const float band = vu1_guard_band();
++        return band >= 4.0f ? 4.0f : band >= 2.0f ? 2.0f : 1.0f;
++    }();
++    return reach;
++}
++
++// 1: the pair at pc is the clipper's first, 2: the first after the last side's cut, 0: neither
++inline int clipper_edge(const std::uint8_t *code, std::uint32_t pc, std::uint32_t mask) {
++    const auto lower = [&](std::uint32_t k) {
++        std::uint32_t lo;
++        std::memcpy(&lo, code + ((pc + 8u * k) & mask), 4);
++        return lo;
++    };
++    const std::uint32_t first = lower(0);
++    // IADD vi3, vi9, vi0; IADDIU vi4, vi9, 3; IADDIU vi5, vi0, 3; IADD vi7, vi5, vi0; IADDIU vi8, vi9, 24
++    if (first == 0x800048F0u) return lower(1) == 0x10044803u && lower(2) == 0x10050003u && lower(3) == 0x800029F0u && lower(4) == 0x10084818u ? 1 : 0;
++    // IADDIU vi8, vi9, 24; LQ vf4, 0(vi8); LQ vf5, 2(vi8); IADD vi4, vi7, vi0
++    if (first == 0x10084818u) return lower(1) == 0x01E44000u && lower(2) == 0x01E54002u && lower(3) == 0x80003930u ? 2 : 0;
++    return 0;
++}
++
++inline void clipper_scale(std::uint8_t *mem, std::uint32_t at, std::uint32_t corners, bool out) {
++    const float reach = vu1_clipper_reach();
++    if (!(reach > 1.0f)) return;
++    const float by = out ? reach : 1.0f / reach;
++    for (std::uint32_t i = 0; i < std::min(corners, 16u); ++i) {
++        std::uint8_t *const p = mem + (((at + (out ? 24u : 0u) + 3u * i) & 1023u) * 16u);
++        for (int j = 0; j < 2; ++j) {
++            float f;
++            std::memcpy(&f, p + 4 * j, 4);
++            f *= by;
++            std::memcpy(p + 4 * j, &f, 4);
++        }
++    }
 +}
 +
 +PS2_VU_INLINE std::uint32_t clip_value_wide(const Vu0Regs &r, const Reg128 &s, std::uint32_t w, std::uint32_t pc = 0) {
@@ -6520,7 +6582,7 @@ index 4275688..9d554bc 100644
  PS2_VU_INLINE void clip(Vu0Regs &r, const Reg128 &s, std::uint32_t w) {
      const std::int32_t lim = fp::key(w & fp::kAbs);
      std::uint32_t f = 0;
-@@ -1703,6 +1788,17 @@ inline std::uint32_t efu_reciprocal(std::uint32_t x) {
+@@ -1703,6 +1834,17 @@ inline std::uint32_t efu_reciprocal(std::uint32_t x) {
      return efu_quotient(fp::kOne, x);
  }
  
@@ -6538,7 +6600,7 @@ index 4275688..9d554bc 100644
  inline std::uint32_t efu_root(std::uint32_t x) {
      const auto e = fp::exponent(x);
      if (!e) return 0;
-@@ -1811,7 +1907,7 @@ inline __attribute__((noinline)) void efu_other(Vu0Regs &r, unsigned index, unsi
+@@ -1811,7 +1953,7 @@ inline __attribute__((noinline)) void efu_other(Vu0Regs &r, unsigned index, unsi
      case 0x76: r.p = fp::add(fp::add(fp::add(v.w[0], v.w[1]), v.w[2]), v.w[3]); break;
      case 0x78: r.p = efu_known<efu_root>(v.w[fsf]); break;
      case 0x79: r.p = efu_known<efu_inverse_root>(v.w[fsf]); break;
@@ -6757,7 +6819,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..14894e9 100644
+index 375ba70..b65984b 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6826,7 +6888,7 @@ index 375ba70..14894e9 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2092 @@ struct Guard
+@@ -599,10 +623,2113 @@ struct Guard
  };
  Guard g_guard;
  
@@ -8062,6 +8124,27 @@ index 375ba70..14894e9 100644
 +						player_group = dx * dx + dy * dy + dz * dz < 45.0 * 45.0;
 +					}
 +				}
++				// the light the sub's lamps trail behind them: a row of specks of glow (under three units across; the smallest bubble is ten
++				// times that), laid anew for each picture from where the lamp is then. Left in the water as the bubbles are, the row stuck out
++				// past the lamp by half the sub's way in every halfway picture; it goes with the sub
++				else if (players && particle && !speck && g.count <= 4)
++				{
++					double lo[3] = {1e30, 1e30, 1e30}, hi[3] = {-1e30, -1e30, -1e30};
++					player_group = true;
++					for (u32 i = 0; i < g.count && player_group; i++)
++					{
++						const Vertex& v = b.verts[g.first + i];
++						player_group = to_world(now, v.x, v.y, v.z, world);
++						for (int j = 0; j < 3 && player_group; j++)
++						{
++							lo[j] = std::min(lo[j], world[j]);
++							hi[j] = std::max(hi[j], world[j]);
++						}
++					}
++					if (player_group)
++						player_group = std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) < 3.0 &&
++							std::hypot(hi[0] - now.pl[12], hi[1] - now.pl[13], hi[2] - now.pl[14]) < 90.0;
++				}
 +				for (u32 i = 0; i < g.count && camera_ok; i++)
 +				{
 +					const Vertex& v = b.verts[g.first + i];
@@ -8919,7 +9002,7 @@ index 375ba70..14894e9 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2732,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2753,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -8932,7 +9015,7 @@ index 375ba70..14894e9 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2745,7 @@ void gif_reset()
+@@ -635,6 +2766,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -8940,7 +9023,7 @@ index 375ba70..14894e9 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2754,7 @@ void reset(bool power_on)
+@@ -643,6 +2775,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -8948,7 +9031,7 @@ index 375ba70..14894e9 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2764,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2785,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -8963,7 +9046,7 @@ index 375ba70..14894e9 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2780,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2801,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -8984,7 +9067,7 @@ index 375ba70..14894e9 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2802,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2823,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -8992,7 +9075,7 @@ index 375ba70..14894e9 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2819,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2840,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -9000,7 +9083,7 @@ index 375ba70..14894e9 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2827,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2848,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -9008,7 +9091,7 @@ index 375ba70..14894e9 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2835,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2856,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -9036,7 +9119,7 @@ index 375ba70..14894e9 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2919,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2940,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -9048,7 +9131,7 @@ index 375ba70..14894e9 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2932,7 @@ void wait_idle()
+@@ -785,6 +2953,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -9056,7 +9139,7 @@ index 375ba70..14894e9 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3043,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3064,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -9064,7 +9147,7 @@ index 375ba70..14894e9 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3078,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3099,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -9072,7 +9155,7 @@ index 375ba70..14894e9 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3106,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3127,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -9080,7 +9163,7 @@ index 375ba70..14894e9 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3140,26 @@ BackendStats stats()
+@@ -989,8 +3161,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -9107,7 +9190,7 @@ index 375ba70..14894e9 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3169,7 @@ void close()
+@@ -1000,7 +3190,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,
@@ -9844,7 +9927,7 @@ index a79af89..bad59a5 100644
      const int asked = g_wide_request.load();
      return asked >= 0 ? asked != 0 : g_options.widescreen;
 diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
-index 608301c..aa2db94 100644
+index 608301c..90dd3a6 100644
 --- a/runtime/src/vu_micro.cpp
 +++ b/runtime/src/vu_micro.cpp
 @@ -67,6 +67,7 @@ struct Unit {
@@ -9875,19 +9958,25 @@ index 608301c..aa2db94 100644
          return;
      }
      o.target = d.target;
-@@ -2333,6 +2336,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+@@ -2333,6 +2336,10 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
              ++pipe.t;
          }
          read_q(u, pipe, r, current, hi);
 +        g_upper_pc = current;
++        if (&r == &g_vu1 && (lo == 0x800048F0u || lo == 0x10084818u) && !(hi & 0x80000000u)) // the clipper's sides (vu_ops.hpp, clipper_edge)
++            if (const int edge = vuops::clipper_edge(g_vu1_code, current, 16383u))
++                vuops::clipper_scale(g_vu1_mem, r.vi[9], edge == 1 ? 3u : r.vi[7], edge == 2);
          fast_upper(r, d, out);
          std::uint16_t was[16];
          view.snapshot(r, was);
-@@ -2481,6 +2485,7 @@ void run_reference(int n, std::uint32_t address) {
+@@ -2481,6 +2488,10 @@ void run_reference(int n, std::uint32_t address) {
              ++pipe.t;
          }
          read_q(u, pipe, r, current, hi);
 +        g_upper_pc = current;
++        if (&r == &g_vu1 && (lo == 0x800048F0u || lo == 0x10084818u) && !(hi & 0x80000000u)) // the clipper's sides (vu_ops.hpp, clipper_edge)
++            if (const int edge = vuops::clipper_edge(g_vu1_code, current, 16383u))
++                vuops::clipper_scale(g_vu1_mem, r.vi[9], edge == 1 ? 3u : r.vi[7], edge == 2);
          UpperOut out = upper(r, hi);
          bool branch = false;
          std::uint16_t was[16];

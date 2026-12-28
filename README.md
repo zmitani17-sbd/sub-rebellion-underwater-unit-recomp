@@ -68,8 +68,9 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, all effects, shadow map, 3x | 158 to 160 pictures a second |
 | Smooth motion 160, all effects, ray-traced shadows, 3x | 158 to 160 pictures a second |
 | Smooth motion 80, all effects, shadow map, 3x | 79 to 80 pictures a second |
-| Smooth motion 160, ray-traced shadows, headlight and reflections, 3x | 143 to 160 |
-| Smooth motion 160, the same plus FSR 4, 3x | 103 to 160, not steady |
+| Smooth motion 160, ray-traced shadows, headlight and reflections, 3x, 4 and 2 rays | 159 to 160 |
+| Smooth motion 160, the same plus FSR 4, 3x | 159 to 160, but for one pause of the whole game of about a second |
+| Smooth motion 160, the same with 8 and 4 rays, 3x | 119 to 160, not steady |
 | Smooth motion 80, everything ray-traced plus FSR 4, 5x | 79 to 80 |
 | Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
 | Smooth motion 60, everything ray-traced plus FSR 4, 8x | 55 to 60, about 30 seconds of play |
@@ -98,7 +99,7 @@ played on.
 ## What comes next
 
 1. Finish the shadow tests and turn steady shadows on for everyone
-2. Make 160 steady with the ray-traced effects and FSR 4 on
+2. Check the other missions frame by frame, with the ray-traced effects and FSR 4 on
 3. More ray tracing, such as particles that catch the light
 
 These are plans, not promises.

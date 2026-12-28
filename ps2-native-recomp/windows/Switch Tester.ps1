@@ -57,8 +57,8 @@ $Steps = @(
     (Step 'Surroundings in reflections' ([ordered]@{ PS2_REFLECTION_FILL = '80' }) "Reflections also show things that are off screen.`r`nWatch for: ghostly mirror images, reflections of things that are not there."),
     (Step "The sub's lamps glow" ([ordered]@{ PS2_SUB_LIGHTS = '140' }) "The sub's yellow lamps stay bright in dark places, with a glow.`r`nWatch for: yellow blobs on menus or the HUD (open the pause menu and the base menu), lamps flickering."),
     (Step 'Shadows' ([ordered]@{ PS2_SHADOW_MAP = '100' }) "Sun shadows from the game's own geometry, including the sub's own shadow.`r`nWatch for: stripes, shadows that move or vanish when you pan the camera, frame drops."),
-    (Step 'Ray-traced shadows' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_RAY_SHADOWS = '8' }) "The same sun shadows, by rays through the scene. Needs a graphics card with ray tracing; without one the normal shadows stay.`r`nWatch for: shadows where nothing stands, grain in soft shadows, shadows that move or vanish, frame drops." $true),
-    (Step 'Ray-traced lamps' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_HEADLIGHTS = '60'; PS2_RAY_LIGHTS = '4' }) "The sub's headlight lights the place, and what stands in the way casts shadows in its light. Weapons do not change the light. Needs a graphics card with ray tracing.`r`nWatch for: light through walls, blinking, frame drops." $true),
+    (Step 'Ray-traced shadows' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_RAY_SHADOWS = '4' }) "The same sun shadows, by rays through the scene. Needs a graphics card with ray tracing; without one the normal shadows stay.`r`nWatch for: shadows where nothing stands, grain in soft shadows, shadows that move or vanish, frame drops." $true),
+    (Step 'Ray-traced lamps' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_HEADLIGHTS = '60'; PS2_RAY_LIGHTS = '2' }) "The sub's headlight lights the place, and what stands in the way casts shadows in its light. Weapons do not change the light. Needs a graphics card with ray tracing.`r`nWatch for: light through walls, blinking, frame drops." $true),
     (Step 'Ray-traced reflections' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_REFLECTIONS = '50'; PS2_RAY_REFLECTIONS = '1' }) "The water's surface mirrors the buildings and the seabed in their true shape, also those off the screen. Look up at the surface at a slant. Needs a graphics card with ray tracing.`r`nWatch for: shapes in the surface that jump or flicker, frame drops." $true),
     (Step 'FSR 4 smoothing' ([ordered]@{ PS2_FSR = '1' }) "Smooth edges and a calmer picture in motion, by AMD's FSR at the picture's own size (FSR 4 on RX 9000 cards, else FSR 3.1). Direct3D 12 only.`r`nWatch for: trails behind moving things, smeared small particles, shaking edges." $true),
     (Step 'Extra: sub headlights' ([ordered]@{ PS2_HEADLIGHTS = '60' }) "A beam of light from the sub's nose. Experimental, off in both sets.`r`nWatch for: a beam in the wrong place, flicker." $true),
@@ -75,7 +75,7 @@ $Effects = @(
     (Fx 'Ripples on everything' 'PS2_CAUSTICS_WORLD' '35'), (Fx 'Light rays (added)' 'PS2_GODRAYS' '45'), (Fx 'Absorption' 'PS2_ABSORPTION' '40'),
     (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
     (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Shadows' 'PS2_SHADOW_MAP' '100'),
-    (Fx 'Ray-traced shadows' 'PS2_RAY_SHADOWS' '8'), (Fx 'Ray-traced lamps' 'PS2_RAY_LIGHTS' '4'), (Fx 'Ray-traced reflections' 'PS2_RAY_REFLECTIONS' '1'), (Fx 'FSR 4 smoothing' 'PS2_FSR' '1'),
+    (Fx 'Ray-traced shadows' 'PS2_RAY_SHADOWS' '4'), (Fx 'Ray-traced lamps' 'PS2_RAY_LIGHTS' '2'), (Fx 'Ray-traced reflections' 'PS2_RAY_REFLECTIONS' '1'), (Fx 'FSR 4 smoothing' 'PS2_FSR' '1'),
     (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'),
     (Fx 'Extra: window overhead' 'PS2_SURFACE_WINDOW' '60'), (Fx 'Extra: smoother edges' 'PS2_LIGHT_TEMPORAL' '60')
 )

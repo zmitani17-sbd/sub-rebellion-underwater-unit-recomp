@@ -1,5 +1,5 @@
 diff --git a/cmake/pcsx2-gs.cmake b/cmake/pcsx2-gs.cmake
-index 508ef0c..ea8e2a3 100644
+index 508ef0c..d24ab8e 100644
 --- a/cmake/pcsx2-gs.cmake
 +++ b/cmake/pcsx2-gs.cmake
 @@ -115,7 +115,7 @@ set(GSP_SOURCES
@@ -16,7 +16,7 @@ index 508ef0c..ea8e2a3 100644
  endif()
  if(PS2_GS_PCSX2_VULKAN)
 -    foreach(name cas.glsl convert.glsl imgui.glsl interlace.glsl merge.glsl present.glsl shadeboost.glsl tfx.glsl)
-+    foreach(name cas.glsl convert.glsl imgui.glsl interlace.glsl merge.glsl present.glsl scenelight.glsl shadeboost.glsl tfx.glsl)
++    foreach(name cas.glsl convert.glsl imgui.glsl interlace.glsl merge.glsl present.glsl rayshadow.glsl scenelight.glsl shadeboost.glsl tfx.glsl)
          list(APPEND GSP_SHADERS shaders/vulkan/${name})
      endforeach()
      list(APPEND GSP_SOURCES
@@ -108,6 +108,139 @@ index 735efdf..ac44136 100644
      if (!g_window) {
          std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
          return false;
+diff --git a/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl b/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl
+new file mode 100644
+index 0000000..f3e8fe7
+--- /dev/null
++++ b/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl
+@@ -0,0 +1,127 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// PS2_RAY_SHADOWS on Direct3D 12: shaders/vulkan/rayshadow.glsl in HLSL (shader model 6.5, inline ray queries). What it reads and writes is
++// described there. The game's own shaders are compiled as shader model 5, so this one comes compiled: scripts/rayshadow_dxil.sh makes
++// GSRays12Shaders.h from it.
++cbuffer cb0 : register(b0)
++{
++	float4 p0, p1, p2, p3, p4, p5, p6, p7;
++};
++Texture2D<float> samp0 : register(t0);
++RaytracingAccelerationStructure scene : register(t0, space1);
++
++struct VS_OUT
++{
++	float4 pos : SV_Position;
++	float2 tex : TEXCOORD0;
++};
++
++VS_OUT vs_main(uint id : SV_VertexID)
++{
++	VS_OUT o;
++	o.tex = float2((id << 1) & 2, id & 2);
++	o.pos = float4(o.tex * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
++	return o;
++}
++
++float4 point_at(int2 at)
++{
++	int2 c = clamp(at, int2(0, 0), int2(p5.xy) - 1);
++	float d = samp0.Load(int3(c, 0));
++	if (d <= 0.0)
++		return float4(0.0, 0.0, 0.0, 0.0);
++	float2 n = (float2(c) + 0.5) / p5.xy * p1.xz + p1.yw;
++	float z = p0.y / max(d - p0.x, 1.0e-12);
++	return float4(n.x * z / p0.z, n.y * z / p0.w, z, 1.0);
++}
++
++float3 surface_step(float3 p, float4 b, float4 a, inout float ok)
++{
++	float eb = b.w > 0.0 ? abs(b.z - p.z) : 1.0e30;
++	float ea = a.w > 0.0 ? abs(a.z - p.z) : 1.0e30;
++	if (min(eb, ea) > p.z * 0.03 + 0.5)
++		ok = 0.0;
++	return ea <= eb ? a.xyz - p : p - b.xyz;
++}
++
++float noise(float2 p)
++{
++	float3 q = frac(p.xyx * 0.1031);
++	q += dot(q, q.yzx + 33.33);
++	return frac((q.x + q.y) * q.z);
++}
++
++// the distance to the nearest thing along d, negative when there is none; own: it is the player's sub
++float trace(float3 from, float3 d, out bool own)
++{
++	RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
++	RayDesc r;
++	r.Origin = from;
++	r.TMin = 0.0;
++	r.Direction = d;
++	r.TMax = p6.x;
++	q.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, r);
++	q.Proceed();
++	own = false;
++	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
++		return -1.0;
++	own = q.CommittedInstanceID() == 1;
++	return q.CommittedRayT();
++}
++
++float4 ps_main(VS_OUT input) : SV_Target0
++{
++	int2 at = int2(input.tex * p5.xy);
++	float4 here = point_at(at);
++	float lit = 1.0;
++	if (here.w > 0.0)
++	{
++		float3 pos = here.xyz;
++		int s = max(int(p5.z), 1);
++		float ok = 1.0;
++		float3 sx = surface_step(pos, point_at(at - int2(s, 0)), point_at(at + int2(s, 0)), ok);
++		float3 sy = surface_step(pos, point_at(at - int2(0, s)), point_at(at + int2(0, s)), ok);
++		float3 nrm = cross(sx, sy);
++		nrm = dot(nrm, nrm) > 1.0e-20 ? normalize(nrm) : -normalize(pos);
++		if (dot(nrm, pos) > 0.0)
++			nrm = -nrm;
++		// off the surface: along its normal and a little toward the camera, more with the distance (the depth's grain)
++		float gap = p6.z * (1.0 + pos.z / 800.0) * (ok < 0.5 ? 2.0 : 1.0);
++		float3 off = pos + nrm * gap - normalize(pos) * gap * 0.5;
++		float3 from = float3(dot(off, p2.xyz) + p2.w, dot(off, p3.xyz) + p3.w, dot(off, p4.xyz) + p4.w);
++		float facing = dot(nrm, normalize(p4.xyz));
++		bool own;
++		float above = trace(from, float3(0.0, 0.0, 1.0), own);
++		int rays = int(p5.w);
++		float blocked = above >= 0.0 ? 1.0 : 0.0;
++		float found = blocked;
++		float sum = max(above, 0.0);
++		if (rays > 1 && p6.y > 0.0)
++		{
++			// the turn of the pattern, fixed in the world, so the grain stays put as the camera moves
++			float turn = noise(floor(from.xy * 2.0)) * 6.2831853;
++			for (int i = 1; i < rays; i++)
++			{
++				float r = sqrt((float(i) + 0.5) / float(rays)) * p6.y;
++				float t = float(i) * 2.3999632 + turn;
++				bool o;
++				float a = trace(from, normalize(float3(cos(t) * r, sin(t) * r, 1.0)), o);
++				if (a >= 0.0)
++				{
++					found += 1.0;
++					sum += a;
++					own = own || o;
++				}
++			}
++			blocked = found / float(rays);
++		}
++		// a side turned from the sun is dark by the game's own light already: there the shadow gives way, unless something stands well above
++		// it (as in ps_shadowmap)
++		float height = found > 0.0 ? sum / found : 0.0;
++		float self = own ? 1.0 : 1.0 - smoothstep(12.0, 40.0, height) * smoothstep(-0.35, -0.15, facing);
++		float side = lerp(1.0, own ? smoothstep(0.08, 0.3, facing) : smoothstep(0.0, 0.25, facing), self);
++		lit = 1.0 - blocked * side;
++	}
++	return float4(0.0, 0.0, 0.0, lit);
++}
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
 index 0000000..c773e4a
@@ -1582,6 +1715,131 @@ index 0000000..c773e4a
 +	return o_col0;
 +}
 +
+diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl
+new file mode 100644
+index 0000000..67a6054
+--- /dev/null
++++ b/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl
+@@ -0,0 +1,119 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// PS2_RAY_SHADOWS: how much of the sun reaches each point of the picture, by rays through the scene's own triangles (GSRays.h), written
++// into the target's alpha as ps_shadowmap (scenelight.glsl) does from the shadow map. The triangles are in the sun's frame: u and v across
++// the sunlight, h toward the sun, in the game's units, so every ray goes along +h, spread a little for the soft edge.
++#version 460 core
++#extension GL_EXT_ray_query : require
++
++layout(push_constant) uniform cb0
++{
++	vec4 p0; // A / 2^32, B / 2^32 (the distance is B / (depth - A)), the projection's x and y
++	vec4 p1; // ndc = uv * (x, z) + (y, w)
++	vec4 p2; // u, v and h of a point in the camera's frame: its dot product with xyz, plus w
++	vec4 p3;
++	vec4 p4;
++	vec4 p5; // the depth's size, the step to the neighbours that give a point's slope, how many rays
++	vec4 p6; // how far a ray goes, the edge's width per unit of height above (0: hard), the least gap from the surface, unused
++	vec4 p7;
++};
++layout(set = 0, binding = 0) uniform sampler2D samp0; // the depth
++layout(set = 1, binding = 0) uniform accelerationStructureEXT scene;
++layout(location = 0) in vec2 v_tex;
++layout(location = 0) out vec4 o_col0;
++
++vec4 point_at(ivec2 at)
++{
++	ivec2 c = clamp(at, ivec2(0), ivec2(p5.xy) - 1);
++	float d = texelFetch(samp0, c, 0).r;
++	if (d <= 0.0)
++		return vec4(0.0);
++	vec2 n = (vec2(c) + 0.5) / p5.xy * p1.xz + p1.yw;
++	float z = p0.y / max(d - p0.x, 1.0e-12);
++	return vec4(n.x * z / p0.z, n.y * z / p0.w, z, 1.0);
++}
++
++vec3 surface_step(vec3 p, vec4 b, vec4 a, inout float ok)
++{
++	float eb = b.w > 0.0 ? abs(b.z - p.z) : 1.0e30;
++	float ea = a.w > 0.0 ? abs(a.z - p.z) : 1.0e30;
++	if (min(eb, ea) > p.z * 0.03 + 0.5)
++		ok = 0.0;
++	return ea <= eb ? a.xyz - p : p - b.xyz;
++}
++
++float noise(vec2 p)
++{
++	vec3 q = fract(vec3(p.xyx) * 0.1031);
++	q += dot(q, q.yzx + 33.33);
++	return fract((q.x + q.y) * q.z);
++}
++
++// the distance to the nearest thing along d, negative when there is none; own: it is the player's sub
++float trace(vec3 from, vec3 d, out bool own)
++{
++	rayQueryEXT q;
++	rayQueryInitializeEXT(q, scene, gl_RayFlagsOpaqueEXT, 0xFF, from, 0.0, d, p6.x);
++	while (rayQueryProceedEXT(q)) {}
++	own = false;
++	if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT)
++		return -1.0;
++	own = rayQueryGetIntersectionInstanceCustomIndexEXT(q, true) == 1;
++	return rayQueryGetIntersectionTEXT(q, true);
++}
++
++void main()
++{
++	ivec2 at = ivec2(v_tex * p5.xy);
++	vec4 here = point_at(at);
++	float lit = 1.0;
++	if (here.w > 0.0)
++	{
++		vec3 pos = here.xyz;
++		int s = max(int(p5.z), 1);
++		float ok = 1.0;
++		vec3 sx = surface_step(pos, point_at(at - ivec2(s, 0)), point_at(at + ivec2(s, 0)), ok);
++		vec3 sy = surface_step(pos, point_at(at - ivec2(0, s)), point_at(at + ivec2(0, s)), ok);
++		vec3 nrm = cross(sx, sy);
++		nrm = dot(nrm, nrm) > 1.0e-20 ? normalize(nrm) : -normalize(pos);
++		if (dot(nrm, pos) > 0.0)
++			nrm = -nrm;
++		// off the surface: along its normal and a little toward the camera, more with the distance (the depth's grain)
++		float gap = p6.z * (1.0 + pos.z / 800.0) * (ok < 0.5 ? 2.0 : 1.0);
++		vec3 off = pos + nrm * gap - normalize(pos) * gap * 0.5;
++		vec3 from = vec3(dot(off, p2.xyz) + p2.w, dot(off, p3.xyz) + p3.w, dot(off, p4.xyz) + p4.w);
++		float facing = dot(nrm, normalize(p4.xyz));
++		bool own;
++		float above = trace(from, vec3(0.0, 0.0, 1.0), own);
++		int rays = int(p5.w);
++		float blocked = above >= 0.0 ? 1.0 : 0.0;
++		float found = blocked, sum = max(above, 0.0);
++		if (rays > 1 && p6.y > 0.0)
++		{
++			// the turn of the pattern, fixed in the world, so the grain stays put as the camera moves
++			float turn = noise(floor(from.xy * 2.0)) * 6.2831853;
++			for (int i = 1; i < rays; i++)
++			{
++				float r = sqrt((float(i) + 0.5) / float(rays)) * p6.y;
++				float t = float(i) * 2.3999632 + turn;
++				bool o;
++				float a = trace(from, normalize(vec3(cos(t) * r, sin(t) * r, 1.0)), o);
++				if (a >= 0.0)
++				{
++					found += 1.0;
++					sum += a;
++					own = own || o;
++				}
++			}
++			blocked = found / float(rays);
++		}
++		// a side turned from the sun is dark by the game's own light already: there the shadow gives way, unless something stands well above
++		// it (as in ps_shadowmap)
++		float height = found > 0.0 ? sum / found : 0.0;
++		float self = own ? 1.0 : 1.0 - smoothstep(12.0, 40.0, height) * smoothstep(-0.35, -0.15, facing);
++		float side = mix(1.0, own ? smoothstep(0.08, 0.3, facing) : smoothstep(0.0, 0.25, facing), self);
++		lit = 1.0 - blocked * side;
++	}
++	o_col0 = vec4(0.0, 0.0, 0.0, lit);
++}
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
 index 0000000..3b57425
@@ -3067,10 +3325,10 @@ index 5b31a59..88f2e02 100644
  
  	#define PRIM_REG_MASK 0x7FF
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
-index 9ef0233..ad8a542 100644
+index 9ef0233..cc526a0 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
-@@ -1495,6 +1495,38 @@ protected:
+@@ -1495,6 +1495,46 @@ protected:
  	virtual void DoFXAA(GSTexture* sTex, GSTexture* dTex) = 0;
  	virtual void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) = 0;
  
@@ -3103,6 +3361,14 @@ index 9ef0233..ad8a542 100644
 +	/// the scene lighting shader over the whole of target (a Color texture), reading t0 and t1 (t1 may be null). params: 32 floats.
 +	/// GSRendererHW.cpp chains the passes. Does nothing where a backend lacks it.
 +	virtual void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) {}
++
++	/// ps2-native-recomp (PS2_RAY_SHADOWS): whether this card and driver can send rays through triangles.
++	virtual bool HasRays() { return false; }
++	/// The triangles the rays go through, nine floats each: the world's (kept until they are given again; null leaves them as they are) and
++	/// the player's sub. False when there is nothing to send rays through.
++	virtual bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) { return false; }
++	/// How much of the sun reaches each pixel, into target's alpha (shaders/vulkan/rayshadow.glsl, with its constants).
++	virtual void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) {}
 +
 +protected:
 +
@@ -3255,10 +3521,10 @@ index b605ce2..270a117 100644
  	{
  		wil::com_ptr_nothrow<ID3D11DepthStencilState> dss;
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-index 908b077..84b518b 100644
+index 908b077..9f47d50 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-@@ -2378,6 +2378,52 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
+@@ -2378,6 +2378,90 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
  	static_cast<GSTexture12*>(dTex)->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
  }
  
@@ -3308,10 +3574,48 @@ index 908b077..84b518b 100644
 +	EndRenderPass();
 +}
 +
++// ps2-native-recomp (PS2_RAY_SHADOWS): rays through the scene's triangles (GSRays12.h). Asked of the card the first time somebody wants them
++bool GSDevice12::HasRays()
++{
++	if (!m_rays_asked)
++	{
++		m_rays_asked = true;
++		m_rays.Create(m_device.get());
++	}
++	return m_rays.Usable();
++}
++
++bool GSDevice12::SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count)
++{
++	EndRenderPass();
++	return m_rays.SetScene(GetCommandList().list4.get(), world, world_count, player, player_count, GetCurrentFenceValue(), GetCompletedFenceValue());
++}
++
++void GSDevice12::DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32])
++{
++	if (!depth || !target || target->GetFormat() != GSTexture::Format::Color)
++		return;
++	const GSVector4i dRect = target->GetRect();
++	EndRenderPass();
++	OMSetRenderTargets(target, nullptr, nullptr, dRect);
++	SetUtilityRootSignature();
++	SetUtilityTexture(depth, m_point_sampler_cpu);
++	BeginRenderPassForStretchRect(static_cast<GSTexture12*>(target), dRect, dRect, false);
++	if (ApplyUtilityState())
++	{
++		// the target, viewport and scissor are set; the rest is the rays' own, and set anew by whoever draws next
++		m_rays.Draw(GetCommandList().list4.get(), m_utility_texture_gpu, params, GetCurrentFenceValue());
++		m_current_root_signature = RootSignature::Undefined;
++		m_dirty_flags |= DIRTY_FLAG_PIPELINE | DIRTY_FLAG_PRIMITIVE_TOPOLOGY;
++		g_perfmon.Put(GSPerfMon::TextureCopies, 1);
++	}
++	EndRenderPass();
++}
++
  void GSDevice12::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4])
  {
  	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
-@@ -2585,7 +2631,7 @@ void GSDevice12::RenderImGui()
+@@ -2585,7 +2669,7 @@ void GSDevice12::RenderImGui()
  				m_utility_texture_cpu = handle;
  				m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -3320,7 +3624,7 @@ index 908b077..84b518b 100644
  				{
  					Console.Warning("D3D12: Skipping ImGui draw because of no descriptors");
  					return;
-@@ -2805,6 +2851,12 @@ void GSDevice12::ClearSamplerCache()
+@@ -2805,6 +2889,12 @@ void GSDevice12::ClearSamplerCache()
  	m_dirty_flags |= DIRTY_FLAG_TFX_SAMPLERS;
  }
  
@@ -3333,7 +3637,7 @@ index 908b077..84b518b 100644
  bool GSDevice12::GetTextureGroupDescriptors(
  	D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count)
  {
-@@ -2923,7 +2975,9 @@ bool GSDevice12::CreateRootSignatures()
+@@ -2923,7 +3013,9 @@ bool GSDevice12::CreateRootSignatures()
  	//////////////////////////////////////////////////////////////////////////
  	rsb.SetInputAssemblerFlag();
  	rsb.Add32BitConstants(0, CONVERT_PUSH_CONSTANTS_SIZE / sizeof(u32), D3D12_SHADER_VISIBILITY_ALL);
@@ -3344,7 +3648,7 @@ index 908b077..84b518b 100644
  	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 0, NUM_UTILITY_SAMPLERS, D3D12_SHADER_VISIBILITY_PIXEL);
  	if (!(m_utility_root_signature = rsb.Create()))
  		return false;
-@@ -3268,6 +3322,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
+@@ -3268,6 +3360,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
  		D3D12::SetObjectName(m_shadeboost_pipeline.get(), "Shadeboost pipeline");
  	}
  
@@ -3387,7 +3691,16 @@ index 908b077..84b518b 100644
  	return true;
  }
  
-@@ -3297,6 +3387,8 @@ void GSDevice12::DestroyResources()
+@@ -3279,6 +3407,8 @@ void GSDevice12::DestroyResources()
+ 		DestroyPendingResources(res);
+ #endif
+ 
++	m_rays.Destroy();
++	m_rays_asked = false;
+ 	m_convert_vs.reset();
+ 
+ 	m_cas_sharpen_pipeline.reset();
+@@ -3297,6 +3427,8 @@ void GSDevice12::DestroyResources()
  	m_primid_image_setup_pipelines = {};
  	m_fxaa_pipeline.reset();
  	m_shadeboost_pipeline.reset();
@@ -3396,7 +3709,7 @@ index 908b077..84b518b 100644
  	m_imgui_pipeline.reset();
  
  	for (const auto& it : m_samplers)
-@@ -3876,7 +3968,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
+@@ -3876,7 +4008,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
  		m_utility_texture_cpu = handle;
  		m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -3405,7 +3718,7 @@ index 908b077..84b518b 100644
  		{
  			ExecuteCommandListAndRestartRenderPass(false, "Ran out of utility texture descriptors");
  			SetUtilityTexture(dtex, sampler);
-@@ -3981,7 +4073,7 @@ void GSDevice12::RenderTextureMipmap(
+@@ -3981,7 +4113,7 @@ void GSDevice12::RenderTextureMipmap(
  	m_device.get()->CreateShaderResourceView(texture->GetResource(), &srv_desc, srv_handle);
  
  	// We need to set the descriptors up manually, because we're not going through GSTexture.
@@ -3415,10 +3728,18 @@ index 908b077..84b518b 100644
  	if (m_utility_sampler_cpu != m_linear_sampler_cpu)
  	{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
-index fb37e62..45e8bf4 100644
+index fb37e62..36e3f6f 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
-@@ -351,7 +351,7 @@ public:
+@@ -8,6 +8,7 @@
+ #include "GS/Renderers/DX12/GSTexture12.h"
+ #include "GS/Renderers/DX12/D3D12ShaderCache.h"
+ #include "GS/Renderers/DX12/D3D12StreamBuffer.h"
++#include "GS/Renderers/DX12/GSRays12.h"
+ 
+ #include "common/HashCombine.h"
+ 
+@@ -351,7 +352,7 @@ public:
  		NUM_TFX_SAMPLERS = 1,
  		NUM_UTILITY_TEXTURES = 1,
  		NUM_UTILITY_SAMPLERS = 1,
@@ -3427,23 +3748,28 @@ index fb37e62..45e8bf4 100644
  
  		VERTEX_BUFFER_SIZE = 32 * 1024 * 1024,
  		INDEX_BUFFER_SIZE = 16 * 1024 * 1024,
-@@ -416,6 +416,7 @@ private:
+@@ -416,6 +417,9 @@ private:
  	std::array<std::array<ComPtr<ID3D12PipelineState>, 4>, 2> m_primid_image_setup_pipelines{}; // [depth][datm]
  	ComPtr<ID3D12PipelineState> m_fxaa_pipeline;
  	ComPtr<ID3D12PipelineState> m_shadeboost_pipeline;
 +	std::array<ComPtr<ID3D12PipelineState>, static_cast<int>(SceneLightPass::Count)> m_scene_light_pipelines; // ps2-native-recomp: DoSceneLighting
++	GSRays12 m_rays; // ps2-native-recomp: PS2_RAY_SHADOWS
++	bool m_rays_asked = false;
  	ComPtr<ID3D12PipelineState> m_imgui_pipeline;
  
  	ID3D12PipelineState* GetConvertPipeline(ShaderConvertSelector shader) const
-@@ -461,6 +462,7 @@ private:
+@@ -461,6 +465,10 @@ private:
  	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
  		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
  	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
 +	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) final;
++	bool HasRays() final;
++	bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) final;
++	void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) final;
  	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
  
  	bool DoCAS(
-@@ -470,6 +472,8 @@ private:
+@@ -470,6 +478,8 @@ private:
  	void ClearSamplerCache() final;
  	bool GetTextureGroupDescriptors(
  		D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count);
@@ -3452,11 +3778,684 @@ index fb37e62..45e8bf4 100644
  
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
+new file mode 100644
+index 0000000..9df337b
+--- /dev/null
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
+@@ -0,0 +1,301 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// The scene's triangles made ready for rays on Direct3D 12, and the sun's shadows by them (PS2_RAY_SHADOWS): what GSDeviceVK does with
++// Vulkan's ray queries. By itself (plain Direct3D 12, nothing of the renderer), so a test can use it as it is.
++#pragma once
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <d3d12.h>
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <vector>
++
++#include "GSRays12Shaders.h"
++
++class GSRays12
++{
++public:
++	~GSRays12() { Destroy(); }
++
++	// false: this card, driver or Windows cannot
++	bool Create(ID3D12Device* device)
++	{
++		D3D12_FEATURE_DATA_D3D12_OPTIONS5 options = {};
++		if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options, sizeof(options))) || options.RaytracingTier < D3D12_RAYTRACING_TIER_1_1)
++			return Say("this card or its driver has no rays (Direct3D 12 ray tracing 1.1)");
++		D3D12_FEATURE_DATA_SHADER_MODEL model = {D3D_SHADER_MODEL_6_5};
++		if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof(model))) || model.HighestShaderModel < D3D_SHADER_MODEL_6_5)
++			return Say("no shader model 6.5");
++		if (FAILED(device->QueryInterface(IID_PPV_ARGS(&m_device))))
++			return Say("no ID3D12Device5");
++
++		D3D12_DESCRIPTOR_RANGE range = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
++		D3D12_ROOT_PARAMETER p[3] = {};
++		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++		p[0].Constants = {0, 0, 32};
++		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV; // the scene
++		p[1].Descriptor = {0, 1};
++		p[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; // the depth
++		p[2].DescriptorTable = {1, &range};
++		for (D3D12_ROOT_PARAMETER& one : p)
++			one.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
++		const D3D12_ROOT_SIGNATURE_DESC desc = {3, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
++		ID3DBlob* blob = nullptr;
++		ID3DBlob* errors = nullptr;
++		const auto serialize = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(
++			reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature")));
++		HRESULT hr = serialize ? serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors) : E_FAIL;
++		if (SUCCEEDED(hr))
++			hr = m_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&m_root));
++		Free(blob);
++		Free(errors);
++		if (FAILED(hr))
++			return Fail("its root signature", hr);
++
++		D3D12_GRAPHICS_PIPELINE_STATE_DESC pso = {};
++		pso.pRootSignature = m_root;
++		pso.VS = {s_rayshadow_vs, sizeof(s_rayshadow_vs)};
++		pso.PS = {s_rayshadow_ps, sizeof(s_rayshadow_ps)};
++		pso.BlendState.RenderTarget[0].SrcBlend = pso.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
++		pso.BlendState.RenderTarget[0].DestBlend = pso.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
++		pso.BlendState.RenderTarget[0].BlendOp = pso.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
++		pso.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
++		pso.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALPHA;
++		pso.SampleMask = UINT_MAX;
++		pso.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
++		pso.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
++		pso.RasterizerState.DepthClipEnable = TRUE;
++		pso.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
++		pso.NumRenderTargets = 1;
++		pso.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
++		pso.SampleDesc.Count = 1;
++		if (FAILED(hr = m_device->CreateGraphicsPipelineState(&pso, IID_PPV_ARGS(&m_pipeline))))
++			return Fail("its shader", hr);
++		std::fprintf(stderr, "[rays] this card sends rays (Direct3D 12)\n");
++		return true;
++	}
++
++	bool Usable() const { return m_pipeline != nullptr; }
++
++	// The world's triangles (nine floats each; null: as they were) and the player's sub's, made ready on the list, outside a render pass.
++	// now: the fence value the list will signal; done: the last one the card has reached
++	bool SetScene(ID3D12GraphicsCommandList4* list, const float* world, uint32_t world_count, const float* player, uint32_t player_count, uint64_t now, uint64_t done)
++	{
++		if (!Usable())
++			return false;
++		if (world && world_count)
++			if (Set* const set = FreeSet(m_world, done); set && BuildTriangles(list, *set, world, world_count, now))
++				m_world_now = set;
++		Set* mine = nullptr;
++		if (player && player_count)
++			if (mine = FreeSet(m_player, done); mine && !BuildTriangles(list, *mine, player, player_count, now))
++				mine = nullptr;
++		m_scene_now = nullptr;
++		if (!m_world_now && !mine)
++			return false;
++		Set* const scene = FreeSet(m_scene, done);
++		if (!scene || !Reserve(scene->input, 2 * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), Kind::Input))
++			return false;
++		// both sets' own writes before the scene over them reads them
++		Barrier(list);
++		D3D12_RAYTRACING_INSTANCE_DESC one[2] = {};
++		UINT count = 0;
++		for (UINT i = 0; i < 2; i++)
++		{
++			Set* const set = i ? mine : m_world_now;
++			if (!set)
++				continue;
++			set->used = now;
++			D3D12_RAYTRACING_INSTANCE_DESC& to = one[count++];
++			to.Transform[0][0] = to.Transform[1][1] = to.Transform[2][2] = 1.0f;
++			to.InstanceID = i;
++			to.InstanceMask = 0xFF;
++			to.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
++			to.AccelerationStructure = set->built.at;
++		}
++		std::memcpy(scene->input.map, one, sizeof(one));
++		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
++		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
++		inputs.NumDescs = count;
++		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
++		inputs.InstanceDescs = scene->input.at;
++		if (!Build(list, *scene, inputs, now))
++			return false;
++		Barrier(list);
++		m_scene_now = scene;
++		return true;
++	}
++
++	// The shadows into the target the list has set (its alpha), viewport and scissor set too; depth: a table with the depth's view first. The
++	// list's graphics root signature and pipeline are other ones after this
++	bool Draw(ID3D12GraphicsCommandList* list, D3D12_GPU_DESCRIPTOR_HANDLE depth, const float params[32], uint64_t now)
++	{
++		if (!m_scene_now)
++			return false;
++		m_scene_now->used = now;
++		if (m_world_now)
++			m_world_now->used = now;
++		list->SetGraphicsRootSignature(m_root);
++		list->SetPipelineState(m_pipeline);
++		list->SetGraphicsRoot32BitConstants(0, 32, params, 0);
++		list->SetGraphicsRootShaderResourceView(1, m_scene_now->built.at);
++		list->SetGraphicsRootDescriptorTable(2, depth);
++		list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++		list->DrawInstanced(3, 1, 0, 0);
++		return true;
++	}
++
++	// The card must be done with all of it
++	void Destroy()
++	{
++		m_world.clear();
++		m_player.clear();
++		m_scene.clear();
++		m_world_now = m_scene_now = nullptr;
++		Free(m_pipeline);
++		Free(m_root);
++		Free(m_device);
++	}
++
++private:
++	enum class Kind
++	{
++		Input,   // written by the processor, read by a build
++		Scratch, // a build's working room
++		Built,   // what a build makes
++	};
++	struct Buffer
++	{
++		ID3D12Resource* resource = nullptr;
++		UINT64 size = 0;
++		D3D12_GPU_VIRTUAL_ADDRESS at = 0;
++		void* map = nullptr;
++	};
++	struct Set
++	{
++		Buffer input, scratch, built;
++		uint64_t used = 0; // the fence value after which the card is done with it
++		~Set()
++		{
++			Free(input.resource);
++			Free(scratch.resource);
++			Free(built.resource);
++		}
++	};
++	using Sets = std::vector<std::unique_ptr<Set>>;
++
++	template <class T>
++	static void Free(T*& p)
++	{
++		if (p)
++			p->Release();
++		p = nullptr;
++	}
++	static bool Say(const char* what)
++	{
++		std::fprintf(stderr, "[rays] not used: %s\n", what);
++		return false;
++	}
++	bool Fail(const char* what, HRESULT hr)
++	{
++		std::fprintf(stderr, "[rays] not used: %s was refused (0x%08lx)\n", what, static_cast<unsigned long>(hr));
++		Destroy();
++		return false;
++	}
++
++	Set* FreeSet(Sets& sets, uint64_t done)
++	{
++		for (const std::unique_ptr<Set>& set : sets)
++			if (set->used <= done && set.get() != m_world_now)
++				return set.get();
++		if (sets.size() >= 64)
++			return nullptr;
++		sets.push_back(std::make_unique<Set>());
++		return sets.back().get();
++	}
++
++	bool Reserve(Buffer& b, UINT64 size, Kind kind)
++	{
++		if (b.resource && b.size >= size)
++			return true;
++		Free(b.resource);
++		b = {};
++		D3D12_RESOURCE_DESC desc = {};
++		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++		desc.Width = std::max<UINT64>(size + size / 2, 65536);
++		desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
++		desc.SampleDesc.Count = 1;
++		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++		desc.Flags = kind == Kind::Input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
++		D3D12_HEAP_PROPERTIES heap = {};
++		heap.Type = kind == Kind::Input ? D3D12_HEAP_TYPE_UPLOAD : D3D12_HEAP_TYPE_DEFAULT;
++		const D3D12_RESOURCE_STATES state = kind == Kind::Input ? D3D12_RESOURCE_STATE_GENERIC_READ :
++		                                    kind == Kind::Built ? D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE : D3D12_RESOURCE_STATE_COMMON;
++		if (FAILED(m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&b.resource))))
++			return b.resource = nullptr, false;
++		const D3D12_RANGE none = {0, 0};
++		if (kind == Kind::Input && FAILED(b.resource->Map(0, &none, &b.map)))
++			return Free(b.resource), false;
++		b.size = desc.Width;
++		b.at = b.resource->GetGPUVirtualAddress();
++		return true;
++	}
++
++	// what the builds before wrote is there for what comes after (no resource named: all of them)
++	static void Barrier(ID3D12GraphicsCommandList* list)
++	{
++		D3D12_RESOURCE_BARRIER b = {};
++		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
++		list->ResourceBarrier(1, &b);
++	}
++
++	bool Build(ID3D12GraphicsCommandList4* list, Set& set, D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs, uint64_t now)
++	{
++		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
++		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO need = {};
++		m_device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &need);
++		if (!need.ResultDataMaxSizeInBytes || !Reserve(set.built, need.ResultDataMaxSizeInBytes, Kind::Built) || !Reserve(set.scratch, need.ScratchDataSizeInBytes, Kind::Scratch))
++			return false;
++		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {};
++		desc.Inputs = inputs;
++		desc.DestAccelerationStructureData = set.built.at;
++		desc.ScratchAccelerationStructureData = set.scratch.at;
++		list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
++		set.used = now;
++		return true;
++	}
++
++	bool BuildTriangles(ID3D12GraphicsCommandList4* list, Set& set, const float* corners, uint32_t count, uint64_t now)
++	{
++		const UINT64 bytes = static_cast<UINT64>(count) * 9 * sizeof(float);
++		if (!Reserve(set.input, bytes, Kind::Input))
++			return false;
++		std::memcpy(set.input.map, corners, static_cast<size_t>(bytes));
++		D3D12_RAYTRACING_GEOMETRY_DESC g = {};
++		g.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
++		g.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
++		g.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT;
++		g.Triangles.VertexCount = count * 3;
++		g.Triangles.VertexBuffer = {set.input.at, 3 * sizeof(float)};
++		D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {};
++		inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL;
++		inputs.NumDescs = 1;
++		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
++		inputs.pGeometryDescs = &g;
++		return Build(list, set, inputs, now);
++	}
++
++	ID3D12Device5* m_device = nullptr;
++	ID3D12RootSignature* m_root = nullptr;
++	ID3D12PipelineState* m_pipeline = nullptr;
++	Sets m_world, m_player, m_scene;
++	Set* m_world_now = nullptr;
++	Set* m_scene_now = nullptr;
++};
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h
+new file mode 100644
+index 0000000..af181ff
+--- /dev/null
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h
+@@ -0,0 +1,360 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++// Made by scripts/rayshadow_dxil.sh from bin/resources/shaders/dx11/rayshadow.hlsl; not to be edited.
++#pragma once
++static constexpr unsigned char s_rayshadow_vs[] = {
++	68,88,66,67,146,70,36,63,21,154,49,207,69,95,10,146,57,176,142,162,1,0,0,0,240,11,0,0,7,0,0,0,
++	60,0,0,0,76,0,0,0,136,0,0,0,240,0,0,0,152,1,0,0,148,6,0,0,176,6,0,0,83,70,73,48,
++	8,0,0,0,0,0,0,0,0,0,0,0,73,83,71,49,52,0,0,0,1,0,0,0,8,0,0,0,0,0,0,0,
++	40,0,0,0,0,0,0,0,6,0,0,0,1,0,0,0,0,0,0,0,1,1,0,0,0,0,0,0,83,86,95,86,
++	101,114,116,101,120,73,68,0,79,83,71,49,96,0,0,0,2,0,0,0,8,0,0,0,0,0,0,0,72,0,0,0,
++	0,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,0,0,0,0,0,0,0,0,84,0,0,0,
++	0,0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,3,12,0,0,0,0,0,0,83,86,95,80,111,115,105,116,
++	105,111,110,0,84,69,88,67,79,79,82,68,0,0,0,0,80,83,86,48,160,0,0,0,52,0,0,0,1,0,0,0,
++	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,1,0,0,0,1,2,0,1,2,0,0,0,
++	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,0,0,0,0,20,0,0,0,0,84,69,88,67,79,79,82,
++	68,0,118,115,95,109,97,105,110,0,0,0,1,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,0,0,0,0,
++	1,0,65,1,1,0,0,0,0,0,0,0,0,0,0,0,1,0,68,3,3,4,0,0,1,0,0,0,0,0,0,0,
++	1,1,66,0,3,2,0,0,51,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,83,84,65,84,244,4,0,0,
++	101,0,1,0,61,1,0,0,68,88,73,76,5,1,0,0,16,0,0,0,220,4,0,0,66,67,192,222,33,12,0,0,
++	52,1,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,
++	37,5,8,25,30,4,139,98,128,16,69,2,66,146,11,66,132,16,50,20,56,8,24,75,10,50,66,136,72,144,20,32,
++	67,70,136,165,0,25,50,66,228,72,14,144,17,34,196,80,65,81,129,140,225,131,229,138,4,33,70,6,81,24,0,0,
++	6,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,1,0,0,0,73,24,0,0,
++	2,0,0,0,19,130,96,66,32,0,0,0,137,32,0,0,15,0,0,0,50,34,8,9,32,100,133,4,19,34,164,132,
++	4,19,34,227,132,161,144,20,18,76,136,140,11,132,132,76,16,48,35,0,37,0,138,57,2,48,152,35,64,138,49,51,
++	67,67,53,3,80,12,152,25,58,194,129,128,28,24,0,0,19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,
++	135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,
++	109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,
++	14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,
++	96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,67,158,0,8,0,0,
++	0,0,0,0,0,0,0,134,60,5,16,0,1,0,0,0,0,0,0,0,12,121,16,32,0,4,0,0,0,0,0,0,
++	0,200,2,1,12,0,0,0,50,30,152,20,25,17,76,144,140,9,38,71,198,4,67,154,18,40,133,17,128,98,40,131,
++	242,40,17,162,82,40,129,17,128,146,40,131,66,40,2,218,177,134,192,152,3,0,0,0,121,24,0,0,105,0,0,0,
++	26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,
++	1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,132,97,152,32,12,196,6,97,32,38,8,67,177,65,48,12,
++	10,118,115,19,132,193,216,48,32,9,49,65,16,128,13,192,134,193,96,152,13,65,179,97,24,22,103,130,176,68,27,2,
++	136,135,221,220,87,91,88,154,27,151,41,171,47,171,50,57,186,50,188,36,162,9,2,161,76,16,136,101,67,96,76,16,
++	8,102,130,48,28,27,4,108,216,176,24,19,85,89,215,80,25,87,182,33,208,184,76,89,125,65,189,205,165,209,165,189,
++	185,77,16,136,102,130,64,56,19,4,226,153,32,12,200,6,1,3,131,13,139,193,117,158,245,13,159,113,133,1,17,170,
++	34,172,161,167,39,41,162,9,2,1,109,16,48,108,195,50,140,65,119,89,100,48,144,193,112,149,193,6,65,12,204,96,
++	195,176,157,1,176,161,88,36,52,0,0,26,102,108,111,97,116,115,44,210,220,230,232,230,38,8,67,66,99,46,237,236,
++	139,141,140,198,92,218,217,215,28,29,139,186,52,55,186,185,13,138,26,36,107,192,6,109,48,184,65,242,6,88,21,54,
++	54,187,54,151,52,178,50,55,186,41,65,80,133,12,207,197,174,76,110,46,237,205,109,74,64,52,33,195,115,177,11,99,
++	179,43,147,155,18,24,117,200,240,92,230,208,194,200,202,228,154,222,200,202,216,166,4,73,37,50,60,23,186,60,184,178,
++	32,55,183,55,186,48,186,180,55,183,185,41,129,83,135,12,207,197,46,173,236,46,137,108,138,46,140,174,108,74,0,213,
++	33,195,115,41,115,163,147,203,131,122,75,115,163,155,155,18,160,65,23,50,60,151,177,183,58,55,186,50,185,185,41,193,
++	27,0,0,0,121,24,0,0,76,0,0,0,51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,
++	121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,
++	56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,
++	120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,
++	33,29,194,97,30,102,48,137,59,188,131,59,208,67,57,180,3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,
++	7,55,104,135,114,104,7,55,128,135,112,144,135,112,96,7,118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,
++	24,135,114,152,135,121,152,129,44,238,240,14,238,224,14,245,192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,
++	161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,
++	56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,
++	209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,15,239,80,15,244,0,0,0,113,32,0,0,
++	11,0,0,0,22,48,13,151,239,60,254,226,0,131,216,60,212,228,35,183,109,2,213,112,249,206,227,75,147,19,17,40,
++	53,61,212,228,23,183,109,0,71,37,253,12,128,52,0,0,0,0,0,0,72,65,83,72,20,0,0,0,0,0,0,0,
++	230,208,29,226,40,200,154,143,54,16,173,156,185,85,148,189,68,88,73,76,56,5,0,0,101,0,1,0,78,1,0,0,
++	68,88,73,76,5,1,0,0,16,0,0,0,32,5,0,0,66,67,192,222,33,12,0,0,69,1,0,0,11,130,32,0,
++	2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,30,4,139,98,
++	128,16,69,2,66,146,11,66,132,16,50,20,56,8,24,75,10,50,66,136,72,144,20,32,67,70,136,165,0,25,50,66,
++	228,72,14,144,17,34,196,80,65,81,129,140,225,131,229,138,4,33,70,6,81,24,0,0,6,0,0,0,27,140,224,255,
++	255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,1,0,0,0,73,24,0,0,2,0,0,0,19,130,96,66,
++	32,0,0,0,137,32,0,0,15,0,0,0,50,34,8,9,32,100,133,4,19,34,164,132,4,19,34,227,132,161,144,20,
++	18,76,136,140,11,132,132,76,16,48,35,0,37,0,138,57,2,48,152,35,64,138,49,51,67,67,53,3,80,12,152,25,
++	58,194,129,128,28,24,0,0,19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,
++	122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,
++	7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,
++	208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,
++	109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,67,158,0,0,0,0,0,0,0,0,0,0,0,134,
++	60,5,16,0,1,0,0,0,0,0,0,0,12,121,16,32,0,4,0,0,0,0,0,0,0,200,2,1,12,0,0,0,
++	50,30,152,20,25,17,76,144,140,9,38,71,198,4,67,154,18,40,133,146,40,134,17,128,50,40,15,162,82,40,129,17,
++	128,146,40,131,66,40,2,218,177,134,192,152,3,0,0,0,121,24,0,0,80,0,0,0,26,3,76,144,70,2,19,196,
++	49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,1,65,17,139,129,177,9,203,
++	177,137,33,75,217,16,4,19,132,97,152,32,12,196,6,97,32,38,8,67,177,65,24,12,10,118,115,19,132,193,216,48,
++	32,9,49,65,88,162,13,193,50,65,16,0,30,118,115,95,109,97,105,110,19,132,225,224,50,101,245,101,85,38,71,87,
++	134,151,68,52,65,32,148,9,2,177,108,8,158,9,2,193,76,16,6,100,131,80,13,27,150,7,138,164,137,26,164,135,
++	178,54,4,23,151,41,171,47,168,183,185,52,186,180,55,183,9,2,209,76,16,8,103,130,64,60,19,132,33,217,32,84,
++	221,134,229,201,180,109,226,6,238,161,60,34,84,69,88,67,79,79,82,68,19,4,2,218,32,84,213,134,101,0,3,141,
++	154,194,96,8,131,129,18,131,13,194,55,6,27,6,140,12,128,13,69,227,148,1,0,84,97,99,179,107,115,73,35,43,
++	115,163,155,18,4,85,200,240,92,236,202,228,230,210,222,220,166,4,68,19,50,60,23,187,48,54,187,50,185,41,129,81,
++	135,12,207,101,14,45,140,172,76,174,233,141,172,140,109,74,144,212,33,195,115,177,75,43,187,75,34,155,162,11,163,43,
++	155,18,44,117,200,240,92,202,220,232,228,242,160,222,210,220,232,230,166,4,101,0,0,0,121,24,0,0,76,0,0,0,
++	51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,
++	14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,
++	61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,
++	225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,30,102,48,137,59,188,131,59,
++	208,67,57,180,3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,114,104,7,55,128,135,112,144,
++	135,112,96,7,118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,135,121,152,129,44,238,240,14,
++	238,224,14,245,192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,28,202,33,28,196,129,29,202,
++	97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,
++	59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,
++	246,16,14,242,192,14,225,144,15,239,80,15,244,0,0,0,113,32,0,0,11,0,0,0,22,48,13,151,239,60,254,226,
++	0,131,216,60,212,228,35,183,109,2,213,112,249,206,227,75,147,19,17,40,53,61,212,228,23,183,109,0,71,37,253,12,
++	128,52,0,0,97,32,0,0,40,0,0,0,19,4,65,44,16,0,0,0,8,0,0,0,52,69,80,8,51,0,116,99,
++	4,32,8,130,32,24,140,17,128,32,8,226,223,24,1,8,130,32,254,11,35,0,0,0,35,6,9,0,130,96,80,96,
++	134,36,53,69,5,215,85,144,232,5,87,69,44,122,193,149,13,138,124,76,88,228,99,130,2,31,99,132,248,140,24,36,
++	0,8,130,1,18,6,31,199,93,194,136,65,2,128,32,24,32,97,240,113,28,22,140,24,36,0,8,130,1,18,6,31,
++	199,77,203,136,65,2,128,32,24,32,97,240,113,92,213,140,24,36,0,8,130,1,18,6,31,24,112,215,49,98,144,0,
++	32,8,6,72,24,124,96,192,97,5,2,0,0,0,0,0,
++};
++static constexpr unsigned char s_rayshadow_ps[] = {
++	68,88,66,67,251,172,104,211,246,156,70,187,91,166,247,48,18,203,35,253,1,0,0,0,0,32,0,0,7,0,0,0,
++	60,0,0,0,76,0,0,0,180,0,0,0,240,0,0,0,244,1,0,0,92,11,0,0,120,11,0,0,83,70,73,48,
++	8,0,0,0,0,0,16,0,0,0,0,0,73,83,71,49,96,0,0,0,2,0,0,0,8,0,0,0,0,0,0,0,
++	72,0,0,0,0,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,0,0,0,0,0,0,0,0,
++	84,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,3,3,0,0,0,0,0,0,83,86,95,80,
++	111,115,105,116,105,111,110,0,84,69,88,67,79,79,82,68,0,0,0,0,79,83,71,49,52,0,0,0,1,0,0,0,
++	8,0,0,0,0,0,0,0,40,0,0,0,0,0,0,0,64,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,
++	0,0,0,0,83,86,95,84,97,114,103,101,116,0,0,0,80,83,86,48,252,0,0,0,52,0,0,0,0,0,0,0,
++	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,0,0,0,0,2,1,0,2,1,0,0,0,
++	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,3,0,0,0,24,0,0,0,2,0,0,0,0,0,0,0,
++	0,0,0,0,0,0,0,0,13,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
++	2,0,0,0,0,0,0,0,4,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,
++	20,0,0,0,0,84,69,88,67,79,79,82,68,0,112,115,95,109,97,105,110,0,0,0,1,0,0,0,0,0,0,0,
++	16,0,0,0,0,0,0,0,0,0,0,0,1,0,68,3,3,4,0,0,1,0,0,0,0,0,0,0,1,1,66,0,
++	3,2,0,0,0,0,0,0,0,0,0,0,1,0,68,16,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
++	0,0,0,0,8,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,83,84,65,84,96,9,0,0,101,0,0,0,
++	88,2,0,0,68,88,73,76,5,1,0,0,16,0,0,0,72,9,0,0,66,67,192,222,33,12,0,0,79,2,0,0,
++	11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,
++	30,4,139,98,128,24,69,2,66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,72,144,20,32,67,70,136,165,
++	0,25,50,66,228,72,14,144,17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,81,24,0,0,8,0,0,0,
++	27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,
++	73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,87,0,0,0,50,34,136,9,
++	32,100,133,4,19,35,164,132,4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,16,192,193,8,64,9,0,10,
++	102,0,230,8,192,96,142,0,41,198,64,16,68,65,144,81,12,128,32,136,98,32,164,16,4,65,16,164,20,100,32,134,
++	97,24,134,129,152,50,12,196,64,78,33,6,98,24,8,186,105,184,252,9,123,8,201,95,9,105,37,38,191,184,109,84,
++	12,195,48,16,84,220,51,92,254,132,61,132,228,135,64,51,44,4,10,166,162,72,4,69,16,4,65,16,4,85,71,13,
++	151,63,97,15,33,249,220,70,21,43,49,249,197,109,35,98,24,134,161,16,23,65,17,132,149,129,32,8,210,138,3,16,
++	4,69,16,195,48,12,195,48,12,196,149,97,32,8,242,230,8,130,50,128,4,65,97,49,40,162,32,8,144,198,129,128,
++	153,194,96,28,216,33,28,230,97,30,220,128,22,202,1,31,232,161,30,228,161,28,228,128,20,248,192,28,216,225,29,194,
++	129,30,252,64,15,244,160,29,210,1,30,230,225,23,232,33,31,224,161,28,80,64,204,100,141,3,59,132,195,60,204,131,
++	27,208,66,57,224,3,61,212,131,60,148,131,28,144,2,31,152,3,59,188,67,56,208,131,31,32,97,48,233,60,51,144,
++	166,136,18,38,127,5,176,41,2,4,164,49,52,65,32,22,34,2,38,196,105,216,41,162,132,137,138,8,20,16,148,14,
++	35,16,195,13,66,64,35,100,93,215,117,93,215,149,216,68,32,230,8,64,1,0,0,0,19,20,114,192,135,116,96,135,
++	54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,
++	144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,
++	114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,
++	7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,
++	64,7,67,158,0,8,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,0,0,0,0,12,121,16,32,
++	0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,97,128,0,8,0,0,0,0,
++	0,0,0,96,200,227,0,1,16,0,0,0,0,0,0,0,192,144,7,2,2,32,0,0,0,0,0,0,0,128,33,79,
++	5,4,192,0,0,0,0,0,0,0,0,67,30,12,8,128,1,0,0,0,0,0,0,0,134,60,26,16,0,2,0,0,
++	0,0,0,0,0,12,121,56,32,0,4,0,0,0,0,0,0,0,24,242,120,64,0,12,0,0,0,0,0,0,0,48,
++	228,209,128,0,24,0,0,0,0,0,0,0,96,200,19,6,64,0,8,0,0,0,0,0,0,0,48,228,25,3,32,0,
++	6,0,0,0,0,0,0,0,200,2,1,0,26,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,198,4,67,34,
++	74,160,20,70,0,138,161,8,74,162,64,10,161,0,5,202,160,28,74,163,128,10,172,0,3,10,52,160,128,3,10,60,
++	160,60,202,164,16,9,138,253,160,112,168,40,137,50,40,132,17,128,34,40,16,2,107,128,222,2,4,4,4,33,117,6,
++	128,216,25,0,106,103,0,200,29,11,49,8,0,0,0,4,33,116,6,0,0,0,0,0,121,24,0,0,198,0,0,0,
++	26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,
++	1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,226,153,32,16,208,6,97,32,38,8,68,180,65,48,12,
++	10,112,115,19,4,66,218,48,32,9,49,65,64,3,57,96,49,23,214,6,7,51,65,32,166,9,2,65,109,16,12,103,
++	67,98,44,140,97,12,141,241,76,16,212,192,13,88,204,141,149,185,149,77,16,136,106,130,64,88,27,4,131,218,144,12,
++	145,52,24,195,100,84,27,4,200,154,32,180,1,28,112,24,19,131,153,32,16,215,6,196,192,50,195,24,52,96,67,176,
++	109,32,46,128,3,38,8,108,240,6,20,224,96,38,8,4,54,65,32,178,9,2,24,176,193,4,129,208,54,40,201,7,
++	6,70,24,56,142,24,140,1,69,1,46,102,131,146,148,1,24,76,97,224,56,98,48,6,20,5,56,153,9,2,177,109,
++	80,146,51,0,3,52,8,3,199,17,131,49,160,40,192,205,76,16,8,110,131,146,168,1,24,172,65,24,56,142,24,140,
++	1,69,1,142,102,130,64,116,27,148,164,13,192,192,13,194,192,113,196,96,12,40,10,112,53,19,4,194,219,160,36,112,
++	0,6,113,16,6,142,35,6,99,64,81,128,179,153,32,16,223,6,37,153,3,48,160,131,48,112,28,49,24,3,138,2,
++	220,205,4,129,0,131,13,72,98,7,96,112,7,97,224,140,1,181,33,209,200,192,12,210,128,13,222,64,14,234,0,15,
++	54,12,134,151,7,19,4,1,216,0,108,24,12,62,224,131,13,65,31,108,24,134,61,240,131,9,130,27,196,193,134,0,
++	20,120,192,205,125,181,133,165,185,113,153,178,250,130,122,155,75,163,75,123,115,155,32,20,102,48,65,40,206,96,67,96,
++	76,16,10,52,152,32,20,105,176,97,49,70,129,20,74,193,20,78,97,56,5,3,21,0,34,84,69,88,67,79,79,82,
++	68,19,132,66,13,54,8,96,0,6,27,150,65,21,72,1,21,76,97,21,134,85,24,80,129,21,54,8,169,208,10,76,
++	166,172,190,168,194,228,206,202,232,38,8,197,26,76,16,136,48,216,32,128,65,44,108,88,140,87,32,5,88,48,5,84,
++	24,78,193,64,5,89,216,16,204,194,134,193,21,104,1,152,32,188,65,27,108,16,12,91,216,80,236,129,40,212,66,119,
++	11,68,196,228,194,220,198,208,202,230,38,8,132,24,208,48,99,123,11,163,155,155,32,16,99,192,34,205,109,142,110,110,
++	130,64,144,1,137,52,55,186,185,9,2,81,6,52,230,210,206,190,216,200,104,204,165,157,125,205,209,17,161,43,195,251,
++	98,123,11,35,99,81,151,230,70,55,183,1,202,5,93,216,5,94,232,5,95,248,5,112,8,135,70,28,168,113,32,200,
++	129,168,194,198,102,215,230,146,70,86,230,70,55,37,8,170,144,225,185,216,149,201,205,165,189,185,77,9,136,38,100,120,
++	46,118,97,108,118,101,114,83,2,163,14,25,158,203,28,90,24,89,153,92,211,27,89,25,219,148,32,41,67,134,231,34,
++	87,54,247,86,39,55,86,54,55,37,224,42,145,225,185,208,229,193,149,5,185,185,189,209,133,209,165,189,185,205,77,17,
++	242,192,15,234,144,225,185,216,165,149,221,37,145,77,209,133,209,149,77,9,64,161,14,25,158,75,153,27,157,92,30,212,
++	91,154,27,221,220,148,224,22,186,144,225,185,140,189,213,185,209,149,201,205,77,9,200,1,121,24,0,0,81,0,0,0,
++	51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,
++	14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,
++	61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,
++	225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,30,102,48,137,59,188,131,59,
++	208,67,57,180,3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,114,104,7,55,128,135,112,144,
++	135,112,96,7,118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,135,121,152,129,44,238,240,14,
++	238,224,14,245,192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,28,202,33,28,196,129,29,202,
++	97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,
++	59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,
++	246,16,14,242,192,14,225,144,15,239,80,15,244,48,131,129,200,1,31,220,64,28,228,161,28,194,97,29,220,64,28,228,
++	1,0,0,0,113,32,0,0,67,0,0,0,150,96,13,151,239,60,62,176,44,142,0,76,196,10,96,42,69,68,152,25,
++	64,195,229,59,143,31,32,13,16,97,126,113,219,54,0,13,151,239,60,126,128,52,64,132,249,200,109,27,194,54,92,190,
++	243,248,66,64,21,5,17,149,14,48,148,132,1,8,152,95,220,182,57,72,195,229,59,143,47,68,4,48,17,33,208,12,
++	11,97,4,206,112,249,206,227,15,206,116,251,197,109,91,192,52,92,190,243,248,139,3,12,98,243,80,147,95,220,182,53,
++	100,195,229,59,143,31,1,152,74,17,17,246,167,145,35,16,196,224,35,181,45,120,195,229,59,143,31,1,152,74,17,17,
++	246,179,19,48,17,172,0,44,64,228,23,183,109,12,222,112,249,206,227,71,0,166,82,68,132,253,236,4,76,4,43,0,
++	11,16,249,200,109,155,66,55,92,190,243,248,17,128,169,20,17,97,127,27,1,2,177,2,152,216,44,72,67,152,64,53,
++	92,190,243,248,210,228,68,4,74,77,15,53,249,197,109,219,65,53,92,190,243,248,19,113,77,84,68,148,14,48,248,197,
++	109,91,193,51,92,190,243,248,84,3,68,152,95,220,182,1,28,143,244,51,0,210,0,0,0,0,0,0,72,65,83,72,
++	20,0,0,0,0,0,0,0,110,228,165,40,97,216,222,27,254,66,104,62,107,61,190,93,68,88,73,76,128,20,0,0,
++	101,0,0,0,32,5,0,0,68,88,73,76,5,1,0,0,16,0,0,0,104,20,0,0,66,67,192,222,33,12,0,0,
++	23,5,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,
++	37,5,8,25,30,4,139,98,128,24,69,2,66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,72,144,20,32,
++	67,70,136,165,0,25,50,66,228,72,14,144,17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,81,24,0,0,
++	8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,
++	0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,87,0,0,0,
++	50,34,136,9,32,100,133,4,19,35,164,132,4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,16,196,193,8,
++	64,9,0,10,102,0,230,8,192,96,142,0,41,198,64,16,68,65,144,81,12,128,32,136,98,32,164,16,4,65,16,164,
++	20,100,32,134,97,24,134,129,152,50,12,196,64,78,33,6,98,24,8,186,105,184,252,9,123,8,201,95,9,105,37,38,
++	191,184,109,84,12,195,48,16,84,220,51,92,254,132,61,132,228,135,64,51,44,4,10,166,162,72,4,69,16,4,65,16,
++	4,85,71,13,151,63,97,15,33,249,220,70,21,43,49,249,197,109,35,98,24,134,161,16,23,65,17,132,149,129,32,8,
++	210,138,3,16,4,69,16,195,48,12,195,48,12,196,149,97,32,8,242,230,8,130,50,128,4,65,97,49,40,162,32,8,
++	144,198,129,128,153,194,96,28,216,33,28,230,97,30,220,128,22,202,1,31,232,161,30,228,161,28,228,128,20,248,192,28,
++	216,225,29,194,129,30,252,64,15,244,160,29,210,1,30,230,225,23,232,33,31,224,161,28,80,64,204,100,141,3,59,132,
++	195,60,204,131,27,208,66,57,224,3,61,212,131,60,148,131,28,144,2,31,152,3,59,188,67,56,208,131,31,32,97,48,
++	233,60,51,144,166,136,18,38,127,5,176,41,2,4,164,49,52,65,32,22,34,2,38,196,105,216,41,162,132,137,138,8,
++	20,16,148,14,35,16,195,13,66,64,35,100,93,215,117,93,215,149,216,68,32,230,8,64,97,10,0,0,19,20,114,192,
++	135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,
++	115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,
++	6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,
++	96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,
++	114,160,7,118,64,7,67,158,0,0,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,0,0,0,0,
++	12,121,16,32,0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,97,128,0,8,
++	0,0,0,0,0,0,0,96,200,227,0,1,16,0,0,0,0,0,0,0,192,144,7,2,2,32,0,0,0,0,0,0,
++	0,128,33,79,5,4,192,0,0,0,0,0,0,0,0,67,30,12,8,128,1,0,0,0,0,0,0,0,134,60,26,16,
++	0,2,0,0,0,0,0,0,0,12,121,56,32,0,4,0,0,0,0,0,0,0,24,242,120,64,0,12,0,0,0,0,
++	0,0,0,48,228,209,128,0,24,0,0,0,0,0,0,0,96,200,19,6,64,0,8,0,0,0,0,0,0,0,48,228,
++	25,3,32,0,6,0,0,0,0,0,0,0,200,2,1,0,18,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,
++	198,4,67,34,74,160,20,74,162,24,70,0,138,160,64,10,161,0,5,202,160,60,168,40,137,50,40,132,17,128,34,40,
++	16,122,11,16,16,16,132,212,25,0,106,103,0,200,29,11,49,8,0,0,0,4,33,116,6,0,0,0,121,24,0,0,
++	107,0,0,0,26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,
++	161,201,169,129,1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,226,153,32,16,208,6,97,32,38,8,68,
++	180,65,24,12,10,112,115,19,4,66,218,48,32,9,49,65,32,166,9,2,26,144,1,129,9,2,65,109,16,22,99,67,
++	178,48,205,178,12,206,242,76,16,212,32,12,38,8,68,53,65,32,172,13,194,50,109,72,134,168,25,150,65,90,168,13,
++	2,84,77,16,218,64,12,38,8,196,181,1,89,174,102,89,6,12,216,16,100,27,8,11,208,128,9,130,27,140,193,134,
++	128,155,32,8,0,15,184,185,175,182,176,52,55,46,83,86,95,80,111,115,105,116,105,111,110,19,132,66,155,32,20,219,
++	134,96,153,32,20,220,4,161,232,54,44,11,24,132,129,24,140,1,25,12,100,176,148,1,64,132,170,8,107,232,233,73,
++	138,104,130,80,120,19,4,2,219,32,164,65,26,108,88,134,51,8,131,50,24,3,52,24,208,96,40,3,53,216,32,152,
++	193,26,48,153,178,250,162,10,147,59,43,163,155,32,20,223,4,129,200,54,8,105,240,6,27,150,165,13,194,192,13,198,
++	160,12,6,50,88,202,0,14,54,4,113,176,97,96,3,57,0,38,8,111,0,6,27,132,133,14,54,20,222,55,7,91,
++	29,84,97,99,179,107,115,73,35,43,115,163,155,18,4,85,200,240,92,236,202,228,230,210,222,220,166,4,68,19,50,60,
++	23,187,48,54,187,50,185,41,129,81,135,12,207,101,14,45,140,172,76,174,233,141,172,140,109,74,144,148,33,195,115,145,
++	43,155,123,171,147,27,43,155,155,18,104,117,200,240,92,236,210,202,238,146,200,166,232,194,232,202,166,4,92,29,50,60,
++	151,50,55,58,185,60,168,183,52,55,186,185,41,65,29,0,121,24,0,0,81,0,0,0,51,8,128,28,196,225,28,102,
++	20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,
++	194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,
++	8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,
++	14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,30,102,48,137,59,188,131,59,208,67,57,180,3,60,188,131,
++	60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,114,104,7,55,128,135,112,144,135,112,96,7,118,40,7,118,
++	248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,135,121,152,129,44,238,240,14,238,224,14,245,192,14,236,48,
++	3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,
++	57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,
++	33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,
++	15,239,80,15,244,48,131,129,200,1,31,220,64,28,228,161,28,194,97,29,220,64,28,228,1,0,0,0,113,32,0,0,
++	67,0,0,0,150,96,13,151,239,60,62,176,44,142,0,76,196,10,96,42,69,68,152,25,64,195,229,59,143,31,32,13,
++	16,97,126,113,219,54,0,13,151,239,60,126,128,52,64,132,249,200,109,27,194,54,92,190,243,248,66,64,21,5,17,149,
++	14,48,148,132,1,8,152,95,220,182,57,72,195,229,59,143,47,68,4,48,17,33,208,12,11,97,4,206,112,249,206,227,
++	15,206,116,251,197,109,91,192,52,92,190,243,248,139,3,12,98,243,80,147,95,220,182,53,100,195,229,59,143,31,1,152,
++	74,17,17,246,167,145,35,16,196,224,35,181,45,120,195,229,59,143,31,1,152,74,17,17,246,179,19,48,17,172,0,44,
++	64,228,23,183,109,12,222,112,249,206,227,71,0,166,82,68,132,253,236,4,76,4,43,0,11,16,249,200,109,155,66,55,
++	92,190,243,248,17,128,169,20,17,97,127,27,1,2,177,2,152,216,44,72,67,152,64,53,92,190,243,248,210,228,68,4,
++	74,77,15,53,249,197,109,219,65,53,92,190,243,248,19,113,77,84,68,148,14,48,248,197,109,91,193,51,92,190,243,248,
++	84,3,68,152,95,220,182,1,28,143,244,51,0,210,0,0,97,32,0,0,41,3,0,0,19,4,104,16,11,4,0,0,
++	55,0,0,0,4,214,192,8,0,21,37,64,68,105,20,70,193,148,77,65,14,20,232,64,193,11,20,186,64,249,15,148,
++	185,64,9,34,20,185,64,33,213,64,177,148,92,57,148,76,17,6,148,81,49,205,0,148,93,185,149,18,13,99,4,32,
++	8,130,40,24,140,17,240,98,47,166,96,48,70,160,226,245,169,251,194,24,65,8,130,160,10,6,99,4,115,206,154,235,
++	55,70,112,183,187,221,254,194,24,65,153,202,100,236,141,17,128,32,8,210,224,48,70,240,159,230,28,130,193,24,193,238,
++	143,50,11,6,99,4,42,94,159,106,55,70,128,162,121,62,62,99,4,47,13,175,175,55,70,192,190,180,10,134,193,24,
++	1,14,167,102,239,141,17,128,32,8,226,191,48,70,0,130,32,72,130,193,24,129,106,243,51,141,7,99,4,172,249,230,
++	120,53,70,0,130,32,8,130,194,24,1,8,130,32,8,6,99,4,32,8,130,240,55,70,0,130,32,136,127,35,0,0,
++	35,6,9,0,130,96,48,6,171,32,6,124,160,10,166,48,7,35,6,9,0,130,96,48,6,172,48,6,125,112,10,167,
++	64,7,35,6,9,0,130,96,48,6,173,64,6,125,128,10,168,80,7,35,6,9,0,130,96,96,236,130,41,180,66,42,
++	252,193,55,98,144,0,32,8,6,6,47,156,130,43,168,130,29,128,193,136,193,1,128,32,24,96,182,0,6,131,43,140,
++	38,4,192,104,130,16,152,80,200,199,132,66,62,39,16,116,2,65,103,16,116,6,65,37,200,1,148,48,7,48,98,112,
++	0,32,8,6,138,57,164,129,97,11,35,6,7,0,130,96,160,156,131,26,24,183,48,98,112,0,32,8,6,10,58,188,
++	129,64,140,24,28,0,8,130,129,146,14,112,32,16,35,6,13,0,130,96,80,153,195,28,76,186,32,4,112,0,7,112,
++	0,7,163,9,1,48,28,17,92,202,55,203,16,8,193,21,131,93,49,152,9,28,124,76,232,224,99,66,69,31,19,42,
++	250,140,24,28,0,8,130,1,230,14,120,176,157,195,104,66,0,140,38,8,130,9,133,124,76,40,228,51,154,80,4,163,
++	9,198,96,132,0,31,35,4,248,140,24,28,0,8,130,1,118,15,161,64,6,236,48,154,16,4,163,9,2,96,84,16,
++	159,17,131,3,0,65,48,128,250,1,21,2,56,48,34,160,143,5,136,124,70,19,14,193,132,128,62,70,40,242,25,77,
++	80,6,19,2,250,204,18,8,3,21,3,18,152,3,48,80,49,16,1,58,0,3,21,131,20,168,3,48,80,1,6,178,
++	17,192,6,48,203,48,156,65,48,154,16,7,194,5,4,141,24,28,0,8,130,129,226,18,177,16,136,68,5,111,0,35,
++	6,7,0,130,96,160,192,196,44,4,32,49,98,112,0,32,8,6,74,76,224,66,208,6,35,6,13,0,130,96,80,185,
++	196,46,236,129,72,4,105,128,11,184,128,11,184,48,154,16,0,195,17,193,31,40,223,44,3,81,4,71,12,118,109,48,
++	152,9,164,0,31,19,74,1,62,38,244,1,125,76,232,3,250,140,24,28,0,8,130,1,102,19,224,48,10,47,49,154,
++	16,0,163,9,130,96,66,33,31,19,10,249,140,38,20,193,104,130,49,24,33,192,199,8,1,62,35,6,7,0,130,96,
++	128,253,68,58,176,2,77,140,38,4,193,104,130,0,24,21,196,103,196,224,0,64,16,12,160,178,128,135,0,23,140,8,
++	232,99,1,34,159,209,132,67,48,33,160,143,17,138,124,70,19,148,193,132,128,62,179,4,197,64,197,128,16,118,49,12,
++	84,12,4,129,23,195,64,197,32,17,122,49,12,84,12,126,65,240,197,80,180,96,6,49,98,112,0,32,8,6,74,93,
++	224,67,80,22,35,6,7,0,130,96,160,216,69,63,4,178,48,98,208,0,32,8,6,213,92,128,4,56,156,69,224,10,
++	253,208,15,253,208,15,163,9,1,48,28,17,144,131,242,205,50,24,71,112,196,96,39,11,131,153,144,14,240,49,65,29,
++	224,99,130,56,208,199,4,113,160,207,136,193,1,128,32,24,96,123,81,18,232,64,23,163,9,1,48,154,32,8,38,20,
++	242,49,161,144,207,104,66,17,140,38,24,131,17,2,124,140,16,224,51,98,112,0,32,8,6,24,105,184,68,60,228,197,
++	104,66,16,140,38,8,128,81,65,124,70,12,14,0,4,193,0,82,141,154,8,250,193,136,128,62,22,32,242,25,77,56,
++	4,19,2,250,24,161,200,103,52,65,25,76,8,232,51,75,112,12,84,12,136,1,34,197,64,197,64,24,34,82,12,84,
++	12,146,65,34,197,64,5,24,176,139,161,46,197,44,3,146,4,38,188,66,124,70,12,12,0,4,193,192,193,141,213,8,
++	102,9,146,129,138,65,64,112,228,24,142,72,131,147,16,62,91,131,89,136,207,44,131,178,8,35,6,6,0,130,96,224,
++	240,198,107,4,179,4,203,64,197,32,40,96,146,140,24,28,0,8,130,1,212,27,111,81,4,118,11,55,33,31,11,94,
++	2,62,195,17,67,32,124,195,17,69,82,124,86,7,189,16,31,171,131,94,136,143,253,130,20,31,251,5,41,62,246,11,
++	82,124,166,27,138,193,152,110,40,134,99,186,225,25,144,250,5,150,128,17,131,3,0,65,48,80,220,35,46,2,223,24,
++	49,56,0,16,4,3,229,61,236,34,80,137,17,131,6,0,65,48,168,216,35,47,114,2,60,80,34,176,11,187,176,11,
++	187,24,77,8,128,225,136,160,39,148,111,150,129,105,130,91,137,193,174,24,204,4,177,128,143,9,99,1,31,19,118,130,
++	62,38,236,4,125,70,12,14,0,4,193,0,163,15,191,8,139,246,24,77,8,128,209,4,65,48,161,144,143,9,133,124,
++	70,19,138,96,52,193,24,140,16,224,99,132,0,159,17,131,3,0,65,48,192,250,227,52,212,66,62,70,19,130,96,52,
++	65,0,140,10,226,51,98,112,0,32,8,6,208,136,184,70,96,23,70,4,244,177,0,145,207,104,194,33,152,16,208,199,
++	8,69,62,163,9,202,96,66,64,159,89,130,102,160,98,64,24,121,89,6,42,6,130,161,151,101,160,98,144,24,123,89,
++	6,42,6,125,97,240,101,169,184,32,137,24,49,56,0,16,4,3,101,70,108,35,24,145,17,131,3,0,65,48,80,104,
++	100,55,130,183,24,49,104,0,16,4,131,42,70,124,195,47,74,164,45,130,221,216,141,221,216,141,209,132,0,24,142,8,
++	68,67,249,102,25,156,39,56,184,24,236,138,193,76,56,13,248,152,128,26,240,49,1,52,232,99,2,104,208,103,196,224,
++	0,64,16,12,176,28,25,15,211,144,145,209,132,0,24,77,16,4,19,10,249,152,80,200,103,52,161,8,70,19,140,193,
++	8,1,62,70,8,240,25,49,56,0,16,4,3,76,76,216,227,53,110,100,52,33,8,70,19,4,192,168,32,62,35,6,
++	7,0,130,96,0,161,201,124,4,187,97,68,64,31,11,16,249,140,38,28,130,9,1,125,140,80,228,51,154,160,12,38,
++	4,244,153,37,120,6,42,6,196,225,155,102,160,98,32,28,191,105,6,42,6,201,1,157,102,160,2,12,208,200,49,163,
++	102,150,1,138,2,19,218,34,62,35,6,6,0,130,96,224,216,73,154,4,179,4,209,64,197,32,64,180,243,12,71,164,
++	65,121,8,159,173,65,92,196,103,150,65,154,132,17,3,3,0,65,48,112,244,164,77,130,89,130,105,160,98,16,36,222,
++	137,70,12,14,0,4,193,0,218,147,22,41,130,225,136,160,23,132,175,122,33,216,225,8,2,41,62,163,3,189,136,143,
++	209,129,94,196,199,248,34,138,143,241,69,20,31,227,139,40,62,211,13,197,96,76,55,20,195,49,221,224,12,136,5,191,
++	32,31,27,126,65,62,38,4,241,49,35,28,228,99,5,57,200,199,132,32,62,134,152,131,124,76,49,7,249,152,16,196,
++	103,196,96,1,64,16,12,24,89,185,145,131,8,14,34,24,142,8,86,68,248,70,12,22,0,4,193,128,161,149,28,105,
++	13,214,88,141,214,96,141,213,24,49,48,0,16,4,3,135,86,192,36,152,101,160,170,97,196,192,0,64,16,12,156,90,
++	9,19,194,2,70,62,38,40,242,177,1,145,207,44,129,101,179,81,200,199,86,36,136,143,209,198,33,31,107,145,32,62,
++	86,27,137,124,236,69,130,248,204,18,88,3,21,131,68,41,213,64,197,32,81,72,53,80,49,72,148,81,141,24,44,0,
++	8,130,1,51,46,104,50,8,1,111,236,134,110,12,71,4,48,34,124,86,35,69,124,204,70,138,248,216,141,20,241,153,
++	110,24,16,98,186,97,64,138,233,134,1,49,70,12,14,0,4,193,0,59,151,56,161,145,94,25,77,8,4,35,15,51,
++	145,143,5,59,2,159,233,6,31,225,17,56,176,64,144,143,5,133,124,44,80,228,99,130,34,31,27,20,249,24,24,140,
++	137,124,172,8,228,99,1,124,200,199,4,248,144,143,13,240,33,31,155,143,33,62,22,36,240,49,250,32,226,99,129,2,
++	31,171,143,34,62,22,44,240,25,49,56,0,16,4,3,140,95,76,37,77,224,101,52,33,0,70,19,132,96,52,97,16,
++	70,12,22,0,4,193,128,33,153,84,73,142,98,16,130,209,132,98,176,64,128,207,136,193,1,128,32,24,96,35,211,42,
++	112,50,47,163,9,1,48,154,32,4,163,9,131,48,98,176,0,32,8,6,204,202,192,10,228,48,131,16,140,38,20,131,
++	5,2,124,70,12,14,0,4,193,0,83,25,90,185,19,126,25,77,8,128,209,4,33,24,77,24,132,17,131,5,0,65,
++	48,96,100,230,86,174,106,26,132,96,52,161,24,44,16,224,51,98,176,0,32,8,6,76,205,232,138,81,16,70,65,140,
++	24,24,0,8,130,129,83,51,225,18,88,128,200,199,4,68,62,54,32,242,25,49,88,0,16,4,3,70,103,126,69,14,
++	226,0,14,6,33,24,49,48,0,16,4,3,205,102,216,165,93,70,12,14,0,4,193,0,195,25,113,41,21,151,25,77,
++	8,128,17,131,8,0,65,48,224,112,38,94,134,84,121,25,121,193,34,69,85,84,69,85,86,37,24,49,48,0,16,4,
++	131,48,168,153,121,25,70,12,12,0,4,193,64,187,153,122,33,134,27,130,154,1,131,89,134,11,11,70,12,12,0,4,
++	193,64,203,25,124,49,134,27,130,155,1,131,17,3,3,0,65,48,240,120,102,95,144,89,2,108,160,98,16,46,184,178,
++	6,42,192,192,184,76,204,186,128,136,17,131,3,0,65,48,192,198,166,93,96,101,103,70,19,130,225,2,130,134,35,12,
++	91,25,190,233,6,92,185,149,96,196,224,0,64,16,12,32,181,169,23,4,87,134,27,8,177,49,131,89,134,44,12,130,
++	17,131,3,0,65,48,192,212,134,94,110,5,108,70,19,130,96,56,34,224,21,225,155,101,208,194,32,176,53,0,23,249,
++	88,25,132,139,124,70,12,12,0,4,193,192,145,27,150,17,70,12,12,0,4,193,192,153,155,150,17,76,80,23,249,152,
++	176,46,242,25,49,48,0,16,4,3,199,110,74,70,24,49,48,0,16,4,3,231,110,76,70,176,224,93,224,99,3,188,
++	192,103,196,96,1,64,16,12,152,189,1,25,98,32,132,32,176,160,128,143,9,236,34,31,51,14,248,88,32,192,199,2,
++	66,62,35,6,6,0,130,96,224,128,206,203,4,22,240,139,124,102,9,182,129,10,34,22,62,61,208,6,42,134,88,248,
++	228,64,27,168,24,98,225,147,3,109,160,130,136,133,207,222,180,11,6,179,192,94,224,115,96,48,152,9,1,125,70,12,
++	12,0,4,193,192,81,157,178,9,70,12,14,0,4,193,0,67,29,153,169,23,191,25,77,8,2,11,6,249,24,162,50,
++	242,177,192,129,207,136,129,1,128,32,24,56,176,195,54,129,17,129,124,70,12,12,0,4,193,192,145,157,183,25,44,48,
++	228,51,98,176,0,32,8,6,76,237,232,204,16,136,204,16,136,204,136,129,1,128,32,24,56,181,19,54,129,5,133,124,
++	76,32,228,51,98,96,0,32,8,6,26,237,168,205,218,140,24,28,0,8,130,1,102,59,96,51,50,172,51,154,16,0,
++	35,6,17,0,130,96,192,217,206,219,12,39,211,58,112,99,11,175,128,10,40,83,16,70,48,98,96,0,32,8,6,97,
++	48,59,113,51,140,24,24,0,8,130,129,86,59,115,67,12,55,4,179,3,6,179,12,92,23,140,24,24,0,8,130,129,
++	118,59,118,99,12,55,4,181,3,6,23,16,49,98,96,0,32,8,6,222,238,232,77,50,75,208,13,84,12,2,231,102,
++	219,64,5,97,112,106,183,13,71,8,49,195,124,179,12,159,23,152,24,204,12,124,140,16,3,248,20,81,6,59,220,16,
++	232,78,24,92,64,196,44,193,55,80,65,8,30,44,116,3,21,3,227,193,66,55,80,49,48,30,44,116,134,6,227,3,
++	131,225,134,192,20,192,96,150,1,12,182,192,136,51,160,207,44,65,24,12,116,16,12,24,216,68,102,19,216,64,199,64,
++	128,129,75,100,46,129,13,116,12,14,24,192,68,6,19,216,64,199,224,128,1,76,100,48,129,13,55,16,230,3,6,179,
++	12,98,48,6,193,112,196,32,54,194,103,3,65,31,11,232,6,62,22,216,141,124,166,27,2,188,33,70,12,12,0,4,
++	193,192,209,159,211,9,44,88,27,249,24,220,4,241,49,114,232,27,248,88,240,55,242,25,49,48,0,16,4,3,231,127,
++	88,39,176,0,110,228,99,117,19,196,167,144,65,42,8,196,6,68,62,22,8,242,49,186,9,226,51,75,48,6,3,21,
++	131,32,6,234,22,6,179,12,101,64,6,148,189,131,234,192,199,2,214,145,207,136,129,1,128,32,24,56,42,116,59,129,
++	5,123,35,31,3,157,32,62,54,12,242,177,64,144,207,44,129,25,152,61,204,142,124,70,12,12,0,4,193,192,129,161,
++	222,9,44,8,29,249,152,233,4,241,177,97,144,143,5,130,124,102,9,204,96,160,98,112,200,64,40,3,11,86,7,62,
++	22,64,242,177,192,116,224,99,1,26,200,199,80,39,136,207,44,193,25,12,84,12,130,25,200,156,48,98,144,0,32,8,
++	6,200,15,197,144,11,185,16,9,165,206,136,65,2,128,32,24,32,63,20,67,46,228,66,250,147,58,35,6,9,0,130,
++	96,128,252,80,12,185,144,11,141,80,234,140,24,36,0,8,130,1,242,67,49,228,66,46,100,66,1,2,0,0,0,0,
++};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..2aafd55 100644
+index 98483f2..06c089d 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-@@ -2,7 +2,21 @@
+@@ -2,7 +2,22 @@
  // SPDX-License-Identifier: GPL-3.0+
  
  #include "GS/Renderers/HW/GSRendererHW.h"
@@ -3471,6 +4470,7 @@ index 98483f2..2aafd55 100644
 +#include <map>
 +#include <set>
 +#include <string>
++#include <unordered_map>
 +#include <unordered_set>
 +#include <vector>
  #include "GS/Renderers/HW/GSTextureReplacements.h"
@@ -3478,7 +4478,7 @@ index 98483f2..2aafd55 100644
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -41,6 +55,11 @@ void GSRendererHW::SetTCOffset()
+@@ -41,6 +56,11 @@ void GSRendererHW::SetTCOffset()
  	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
  }
  
@@ -3490,7 +4490,7 @@ index 98483f2..2aafd55 100644
  GSRendererHW::~GSRendererHW()
  {
  	g_texture_cache.reset();
-@@ -48,6 +67,7 @@ GSRendererHW::~GSRendererHW()
+@@ -48,6 +68,7 @@ GSRendererHW::~GSRendererHW()
  
  void GSRendererHW::Destroy()
  {
@@ -3498,7 +4498,7 @@ index 98483f2..2aafd55 100644
  	g_texture_cache->RemoveAll(true, true, true);
  	GSRenderer::Destroy();
  }
-@@ -84,6 +104,7 @@ void GSRendererHW::Reset(bool hardware_reset)
+@@ -84,6 +105,7 @@ void GSRendererHW::Reset(bool hardware_reset)
  		g_texture_cache->ReadbackAll();
  
  	g_texture_cache->RemoveAll(true, true, true);
@@ -3506,7 +4506,7 @@ index 98483f2..2aafd55 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +116,2229 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +117,2411 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3639,6 +4639,7 @@ index 98483f2..2aafd55 100644
 +		float shadow_near_range;
 +		bool shadow_player; // the player's sub in a small map of its own, drawn fresh each frame
 +		bool water_steady;  // the water's colour kept steady from frame to frame
++		int ray_shadows;    // the sun's shadows by rays through the scene's triangles, so many a pixel (0: off)
 +		float sub_lights;   // the sub's own lamps at full brightness through shadow and murk
 +		float shadow_softness;
 +		int debug;
@@ -3685,6 +4686,14 @@ index 98483f2..2aafd55 100644
 +			s.headlights = EnvPercent("PS2_HEADLIGHTS", 0.0f);
 +			s.blur_start = EnvNumber("PS2_DISTANCE_BLUR_START", 1200.0f, 50.0f, 50000.0f);
 +			s.shadow_map = EnvPercent("PS2_SHADOW_MAP", 0.0f) > 0.0f;
++			{
++				// PS2_RAY_SHADOWS: how many rays a pixel (1: hard edges). They take the map's place where the card has them; where it has not,
++				// the map draws the shadows
++				const char* rays = SwitchText("PS2_RAY_SHADOWS");
++				s.ray_shadows = rays ? std::clamp(std::atoi(rays), 0, 64) : 0;
++				if (s.ray_shadows > 0)
++					s.shadow_map = true;
++			}
 +			if (s.shadow_map && !(s.shadows > 0.0f))
 +				s.shadows = 0.8f; // the map alone is enough: PS2_SHADOWS then only says how dark
 +			s.shadow_map_size = static_cast<int>(EnvNumber("PS2_SHADOW_MAP_SIZE", 2048.0f, 256.0f, 4096.0f));
@@ -3750,12 +4759,13 @@ index 98483f2..2aafd55 100644
 +			return false;
 +		p[6] = static_cast<float>(a * 0x1p-32);
 +		p[7] = static_cast<float>(b * 0x1p-32);
-+		// the target's pixel = screen position - drawing offset; ndc = (pixel - (offset)) / scale
++		// the target's pixel = screen position - drawing offset; ndc = (pixel - (offset)) / scale. The GS takes a pixel's colour and depth at
++		// its corner, and the middle of one of the target's pixels stands for that place: half of one less
 +		const float width = static_cast<float>(size.x) / scale, height = static_cast<float>(size.y) / scale;
 +		p[8] = width / sc[0];
-+		p[9] = -(sc[12] - s_ao.ofx) / sc[0];
++		p[9] = -(sc[12] - s_ao.ofx + 0.5f / scale) / sc[0];
 +		p[10] = height / sc[5];
-+		p[11] = -(sc[13] - s_ao.ofy) / sc[5];
++		p[11] = -(sc[13] - s_ao.ofy + 0.5f / scale) / sc[5];
 +		p[12] = pr[0] / w;
 +		p[13] = pr[5] / w;
 +		// once a frame: the fog colour most of the scene's draws use, faded into the one the effects use (about a fifth of the way a lit
@@ -4754,6 +5764,144 @@ index 98483f2..2aafd55 100644
 +		return tex;
 +	}
 +
++	// The scene's triangles for rays (PS2_RAY_SHADOWS), in the sun's frame (u, v, h) like the map: this picture's, and those from before that
++	// it does not hold. A kept one within the picture is let go when it would be drawn if it still stood there: the camera is on the side it
++	// was seen from (each is kept with its corners in the order that has its normal toward the camera that saw it), or sees past it. One seen
++	// from its other side stays, as the game leaves such faces out (a roof from below), if it had stood still: a moving thing's would trail
++	// behind it. What the clipper cut is never kept.
++	struct RayStore
++	{
++		std::vector<float> kept; // ten floats each: the corners, how many pictures it has stood still
++		std::vector<float> all;
++		std::unordered_map<u64, u8> stood, before; // by a triangle's middle, to two units
++		std::unordered_map<u64, u8> whole;         // those of this picture's that lie wholly within what it holds
++		std::vector<u8> ages;      // of this picture's triangles
++		bool fresh = false; // all has changed since the card last got it
++		double ms = 0.0;    // how long the last picture's took
++		u32 reports = 0;
++	} s_rays;
++
++	void RayKeep(const std::vector<float>& tris, const ShadowMapState::View& view, bool afresh)
++	{
++		RayStore& r = s_rays;
++		const auto started = std::chrono::steady_clock::now();
++		if (afresh)
++		{
++			r.kept.clear();
++			r.stood.clear();
++		}
++		// how far out of the picture its triangles are whole
++		static const float band = [] {
++			const char* text = std::getenv("PS2_VU1_GUARD_BAND");
++			const float b = text ? std::strtof(text, nullptr) : 1.0f;
++			return b >= 4.0f ? 3.8f : b > 1.0f ? b * 0.95f : 0.95f;
++		}();
++		constexpr float kReach = 5000.0f; // farther than this from the camera across the sunlight, a triangle is let go
++		const auto cam = [&](const float* c, float* o) {
++			const float d[3] = {c[0] - view.off[0], c[1] - view.off[1], c[2] - view.off[2]};
++			for (int a = 0; a < 3; a++)
++				o[a] = view.inv[a][0] * d[0] + view.inv[a][1] * d[1] + view.inv[a][2] * d[2];
++		};
++		const auto within = [&](const float* p, float much) {
++			return p[2] > 40.0f && p[2] < view.zmax && std::fabs(p[0] * view.px) < much * p[2] && std::fabs(p[1] * view.py) < much * p[2];
++		};
++		// the camera on the side the corners' order says: the camera's place is the axes' offsets
++		const auto toward = [&](const float* t) {
++			const float a[3] = {t[3] - t[0], t[4] - t[1], t[5] - t[2]}, b[3] = {t[6] - t[0], t[7] - t[1], t[8] - t[2]};
++			return (a[1] * b[2] - a[2] * b[1]) * (view.off[0] - t[0]) + (a[2] * b[0] - a[0] * b[2]) * (view.off[1] - t[1]) +
++			       (a[0] * b[1] - a[1] * b[0]) * (view.off[2] - t[2]) >= 0.0f;
++		};
++		const auto past = [&](const float* t) { // the camera sees past its middle
++			const float m[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
++			float p[3];
++			cam(m, p);
++			if (!within(p, 0.95f))
++				return false;
++			const int x = std::clamp(static_cast<int>((p[0] * view.px / p[2] * 0.5f + 0.5f) * ShadowSight::W), 0, ShadowSight::W - 1);
++			const int y = std::clamp(static_cast<int>((p[1] * view.py / p[2] * 0.5f + 0.5f) * ShadowSight::H), 0, ShadowSight::H - 1);
++			return s_sight.nearest[static_cast<size_t>(y) * ShadowSight::W + x] * (p[2] * 1.01f + 3.0f) < 1.0f;
++		};
++		// a triangle's middle, to two units; looked for with some slack, as a place out by a little may fall in the next square
++		const auto key = [](float u, float v, float h) {
++			const auto part = [](float x) { return static_cast<u64>(static_cast<s64>(std::floor(x * 0.5f)) & 0x1FFFFF); };
++			return part(u) | part(v) << 21 | part(h) << 42;
++		};
++		const auto find = [&](const std::unordered_map<u64, u8>& in, const float* t, float slack) {
++			const float m[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
++			int age = -1;
++			u64 last = ~0ull;
++			for (int k = 0; k < 8; k++)
++				if (const u64 at = key(m[0] + (k & 1 ? slack : -slack), m[1] + (k & 2 ? slack : -slack), m[2] + (k & 4 ? slack : -slack)); at != last)
++				{
++					last = at;
++					if (const auto was = in.find(at); was != in.end())
++						age = std::max<int>(age, was->second);
++				}
++			return age;
++		};
++		r.before.swap(r.stood);
++		r.stood.clear();
++		r.ages.clear();
++		r.whole.clear();
++		r.all.clear();
++		for (size_t i = 0; i + 9 <= tris.size(); i += 9)
++		{
++			const float* const t = tris.data() + i;
++			const u8 age = static_cast<u8>(std::min(find(r.before, t, 0.4f) + 1, 255));
++			r.ages.push_back(age);
++			u8& now = r.stood[key((t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f)];
++			now = std::max(now, age);
++			float p[3][3];
++			for (int k = 0; k < 3; k++)
++				cam(t + k * 3, p[k]);
++			if (within(p[0], band) && within(p[1], band) && within(p[2], band))
++				r.whole[key((t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f)] = age;
++		}
++		size_t out = 0;
++		for (size_t i = 0; i + 10 <= r.kept.size(); i += 10)
++		{
++			const float* const t = r.kept.data() + i;
++			if (std::fabs(t[0] - view.off[0]) > kReach || std::fabs(t[1] - view.off[1]) > kReach)
++				continue;
++			// drawn again: the new one is the better one (seen from far off, a place is out by a unit or so, and a piece of ground a little
++			// over the same piece of ground shades it)
++			const bool again = find(r.stood, t, 1.0f) >= 0;
++			if (again && find(r.whole, t, 1.0f) >= 0)
++				continue;
++			float p[3][3];
++			for (int k = 0; k < 3; k++)
++				cam(t + k * 3, p[k]);
++			if (!again && within(p[0], band) && within(p[1], band) && within(p[2], band) && (toward(t) || t[9] < kStood || past(t)))
++				continue;
++			if (!again) // else drawn, but reaching out of the picture: kept for when it is not, and not twice now
++				r.all.insert(r.all.end(), t, t + 9);
++			if (out != i)
++				std::memmove(r.kept.data() + out, t, 10 * sizeof(float));
++			out += 10;
++		}
++		r.kept.resize(out);
++		r.all.insert(r.all.end(), tris.begin(), tris.end());
++		// this picture's own, to keep
++		constexpr size_t kMost = 10 * 400000;
++		for (size_t i = 0; i + 9 <= tris.size() && r.kept.size() < kMost; i += 9)
++		{
++			const float* const t = tris.data() + i;
++			float p[3][3];
++			for (int k = 0; k < 3; k++)
++				cam(t + k * 3, p[k]);
++			if (!within(p[0], band) || !within(p[1], band) || !within(p[2], band))
++				continue;
++			const size_t n = r.kept.size();
++			r.kept.insert(r.kept.end(), t, t + 9);
++			r.kept.push_back(static_cast<float>(r.ages[i / 9]));
++			if (!toward(t))
++				for (int k = 0; k < 3; k++)
++					std::swap(r.kept[n + 3 + k], r.kept[n + 6 + k]);
++		}
++		r.fresh = true;
++		r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++	}
++
 +	// Starts drawing this frame's triangles into the map (after the map was uploaded for this frame).
 +	void ShadowStart(const LightSwitches& sw)
 +	{
@@ -4823,7 +5971,8 @@ index 98483f2..2aafd55 100644
 +		m.last_start = s_scene.frames;
 +		m.work.swap(m.tris);
 +		m.tris.clear();
-+		m.job = std::async(std::launch::async, [plan, with_near, view, reset]() {
++		const bool rays = sw.ray_shadows > 0 && g_gs_device->HasRays() && view.ok;
++		m.job = std::async(std::launch::async, [plan, with_near, view, reset, rays]() {
 +			// one that does not is left out; when the next ones do not either, the place is another one
 +			const bool agrees = reset || ShadowAgrees(s_shadow.work, s_shadow.layer[0]);
 +			s_shadow.astray = agrees ? 0 : s_shadow.astray + 1;
@@ -4832,6 +5981,8 @@ index 98483f2..2aafd55 100644
 +			const bool afresh = reset || !agrees;
 +			s_shadow.astray = 0;
 +			ShadowSee(s_shadow.work, view);
++			if (rays)
++				RayKeep(s_shadow.work, view, afresh);
 +			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_shadow.work, view, afresh);
 +			if (with_near)
 +				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_shadow.work, view, afresh);
@@ -5053,10 +6204,41 @@ index 98483f2..2aafd55 100644
 +				float c[32] = {};
 +				map_constants(m, c);
 +				c[29] = step;
-+				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowMap, depth, map, target, c);
++				// by rays when asked for and possible, else from the map
++				bool rays = false;
++				if (sw.ray_shadows > 0 && g_gs_device->HasRays() && (s_shadow.busy || !s_rays.all.empty()))
++				{
++					const bool mine = s_shadow.player_ok && !s_shadow.player_tris.empty() && s_shadow.frame == s_scene.picture;
++					const bool newer = !s_shadow.busy && s_rays.fresh; // while the next is being put together, the card's own
++					rays = g_gs_device->SetRayScene(newer ? s_rays.all.data() : nullptr, newer ? static_cast<u32>(s_rays.all.size() / 9) : 0,
++						mine ? s_shadow.player_tris.data() : nullptr, mine ? static_cast<u32>(s_shadow.player_tris.size() / 9) : 0);
++					if (rays)
++					{
++						if (newer)
++							s_rays.fresh = false;
++						float q[32] = {};
++						std::memcpy(q, c, 8 * sizeof(float));
++						for (int k = 0; k < 3; k++)
++							std::memcpy(q + 8 + k * 4, s_shadow.axis[k], 4 * sizeof(float));
++						const GSVector2i dsize = depth->GetSize();
++						q[20] = static_cast<float>(dsize.x);
++						q[21] = static_cast<float>(dsize.y);
++						q[22] = step;
++						q[23] = static_cast<float>(sw.ray_shadows);
++						q[24] = 6000.0f;
++						q[25] = 0.04f * sw.shadow_softness;
++						q[26] = 0.5f;
++						g_gs_device->DoRayShadow(depth, target, q);
++						if (++s_rays.reports == 30 || s_rays.reports % 3600 == 0 && !s_shadow.busy)
++							std::fprintf(stderr, "[rays] %zu triangles, %zu of them kept from before, put together in %.1f ms\n", s_rays.all.size() / 9,
++								s_rays.all.size() / 9 - s_shadow.work.size() / 9, s_rays.ms);
++					}
++				}
++				if (!rays)
++					g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowMap, depth, map, target, c);
 +				// the near map over it, inside its window (p7.x), fading into the far one by its edge
 +				const ShadowMapState::Uploaded& close = s_shadow.up[1];
-+				if (sw.shadow_near > 0)
++				if (!rays && sw.shadow_near > 0)
 +				{
 +					if (GSTexture* fine = ShadowTexture(1, bytes))
 +					{
@@ -5068,7 +6250,7 @@ index 98483f2..2aafd55 100644
 +					}
 +				}
 +				// the player's sub (PS2_SHADOW_PLAYER), from this frame's triangles: its own map's shade times what the big map left
-+				if (sw.shadow_player && ShadowRasterPlayer())
++				if (!rays && sw.shadow_player && ShadowRasterPlayer())
 +				{
 +					const ShadowMapState::Layer& pm = s_shadow.player_map;
 +					if (GSTexture* tex = g_gs_device->CreateTexture(pm.n, pm.n, 1, GSTexture::Format::DepthColor, true))
@@ -5736,7 +6918,7 @@ index 98483f2..2aafd55 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7372,158 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7555,158 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5895,7 +7077,7 @@ index 98483f2..2aafd55 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +8044,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +8227,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5922,7 +7104,7 @@ index 98483f2..2aafd55 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +8177,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +8360,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5937,7 +7119,7 @@ index 98483f2..2aafd55 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12692,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12875,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -6370,10 +7552,53 @@ index 3ae8b84..ffbcb44 100644
  }
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-index 3232ae2..b0418f0 100644
+index 3232ae2..a95537d 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-@@ -3538,6 +3538,30 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
+@@ -446,6 +446,21 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list, bool enab
+ 
+ 	m_optional_extensions.vk_ext_fragment_shader_interlock = SupportsExtension(VK_EXT_FRAGMENT_SHADER_INTERLOCK_EXTENSION_NAME, false);
+ 
++	// ps2-native-recomp (PS2_RAY_SHADOWS): ray queries with everything they stand on, all or none (asked for only when the switch is there)
++	{
++		static const char* const needed[] = {VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
++			VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME, VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
++			VK_KHR_SPIRV_1_4_EXTENSION_NAME, VK_KHR_SHADER_FLOAT_CONTROLS_EXTENSION_NAME};
++		bool all = std::getenv("PS2_RAY_SHADOWS") != nullptr;
++		for (const char* name : needed)
++			all = all && std::any_of(available_extension_list.begin(), available_extension_list.end(),
++				[name](const VkExtensionProperties& p) { return std::strcmp(name, p.extensionName) == 0; });
++		for (const char* name : needed)
++			if (all)
++				SupportsExtension(name, false);
++		m_optional_extensions.ray_query = all;
++	}
++
+ 	return true;
+ }
+ 
+@@ -666,6 +681,20 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
+ 		Vulkan::AddPointerToChain(&device_info, &fragment_shader_interlock_ext_feature);
+ 	}
+ 
++	// ps2-native-recomp: rays
++	VkPhysicalDeviceBufferDeviceAddressFeaturesKHR address_feature = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_KHR};
++	VkPhysicalDeviceAccelerationStructureFeaturesKHR acceleration_feature = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
++	VkPhysicalDeviceRayQueryFeaturesKHR ray_query_feature = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
++	if (m_optional_extensions.ray_query)
++	{
++		address_feature.bufferDeviceAddress = VK_TRUE;
++		acceleration_feature.accelerationStructure = VK_TRUE;
++		ray_query_feature.rayQuery = VK_TRUE;
++		Vulkan::AddPointerToChain(&device_info, &address_feature);
++		Vulkan::AddPointerToChain(&device_info, &acceleration_feature);
++		Vulkan::AddPointerToChain(&device_info, &ray_query_feature);
++	}
++
+ 	VkResult res = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
+ 	if (res != VK_SUCCESS)
+ 	{
+@@ -3538,6 +3567,248 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
  	static_cast<GSTextureVK*>(dTex)->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
  }
  
@@ -6401,10 +7626,228 @@ index 3232ae2..b0418f0 100644
 +	SetUtilityTexture2(nullptr);
 +}
 +
++// ps2-native-recomp: the scene's triangles made ready for rays, and the sun's shadows by them (PS2_RAY_SHADOWS, shaders/vulkan/rayshadow.glsl)
++
++bool GSDeviceVK::RayBufferFor(RayBuffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool host)
++{
++	if (b.buffer != VK_NULL_HANDLE && b.size >= size)
++		return true;
++	RayBufferFree(b);
++	b.size = std::max<VkDeviceSize>(size + size / 2, 65536);
++	const VkBufferCreateInfo ci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, b.size, usage | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT_KHR,
++		VK_SHARING_MODE_EXCLUSIVE, 0, nullptr};
++	if (vkCreateBuffer(m_device, &ci, nullptr, &b.buffer) != VK_SUCCESS)
++		return b.buffer = VK_NULL_HANDLE, false;
++	VkMemoryRequirements need;
++	vkGetBufferMemoryRequirements(m_device, b.buffer, &need);
++	VkPhysicalDeviceMemoryProperties memory;
++	vkGetPhysicalDeviceMemoryProperties(m_physical_device, &memory);
++	const VkMemoryPropertyFlags want = host ? VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
++	u32 type = UINT32_MAX;
++	for (u32 i = 0; i < memory.memoryTypeCount && type == UINT32_MAX; i++)
++		if ((need.memoryTypeBits >> i) & 1 && (memory.memoryTypes[i].propertyFlags & want) == want)
++			type = i;
++	const VkMemoryAllocateFlagsInfo flags = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, nullptr, VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT, 0};
++	const VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &flags, need.size, type};
++	if (type == UINT32_MAX || vkAllocateMemory(m_device, &ai, nullptr, &b.memory) != VK_SUCCESS || vkBindBufferMemory(m_device, b.buffer, b.memory, 0) != VK_SUCCESS ||
++		(host && vkMapMemory(m_device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.map) != VK_SUCCESS))
++	{
++		RayBufferFree(b);
++		return false;
++	}
++	const VkBufferDeviceAddressInfo info = {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, nullptr, b.buffer};
++	b.address = m_rays.GetBufferDeviceAddress(m_device, &info);
++	return true;
++}
++
++void GSDeviceVK::RayBufferFree(RayBuffer& b)
++{
++	if (b.buffer != VK_NULL_HANDLE)
++		vkDestroyBuffer(m_device, b.buffer, nullptr);
++	if (b.memory != VK_NULL_HANDLE)
++		vkFreeMemory(m_device, b.memory, nullptr);
++	b = {};
++}
++
++// one of these the card is done with, or a new one
++GSDeviceVK::RaySet* GSDeviceVK::FreeRaySet(std::vector<std::unique_ptr<RaySet>>& sets)
++{
++	for (std::unique_ptr<RaySet>& set : sets)
++		if (set->used <= GetCompletedFenceCounter() && set.get() != m_rays.world_now)
++			return set.get();
++	if (sets.size() >= 64)
++		return nullptr;
++	sets.push_back(std::make_unique<RaySet>());
++	return sets.back().get();
++}
++
++bool GSDeviceVK::BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type)
++{
++	VkAccelerationStructureBuildGeometryInfoKHR info = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
++	info.type = type;
++	info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
++	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
++	info.geometryCount = 1;
++	info.pGeometries = &geometry;
++	VkAccelerationStructureBuildSizesInfoKHR sizes = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
++	m_rays.GetBuildSizes(m_device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &count, &sizes);
++	if (set.as != VK_NULL_HANDLE)
++	{
++		m_rays.DestroyAccelerationStructure(m_device, set.as, nullptr);
++		set.as = VK_NULL_HANDLE;
++	}
++	if (!RayBufferFor(set.storage, sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, false) ||
++		!RayBufferFor(set.scratch, sizes.buildScratchSize + 256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false))
++		return false;
++	VkAccelerationStructureCreateInfoKHR ci = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
++	ci.buffer = set.storage.buffer;
++	ci.size = sizes.accelerationStructureSize;
++	ci.type = type;
++	if (m_rays.CreateAccelerationStructure(m_device, &ci, nullptr, &set.as) != VK_SUCCESS)
++		return set.as = VK_NULL_HANDLE, false;
++	info.dstAccelerationStructure = set.as;
++	info.scratchData.deviceAddress = (set.scratch.address + 255) & ~static_cast<VkDeviceAddress>(255);
++	const VkAccelerationStructureBuildRangeInfoKHR range = {count, 0, 0, 0};
++	const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
++	const VkCommandBuffer cmd = GetCurrentCommandBuffer();
++	m_rays.CmdBuild(cmd, 1, &info, &ranges);
++	const VkMemoryBarrier barrier = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, nullptr, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR};
++	vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
++		VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
++	const VkAccelerationStructureDeviceAddressInfoKHR where = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, nullptr, set.as};
++	set.address = m_rays.GetAddress(m_device, &where);
++	set.used = GetCurrentFenceCounter();
++	return true;
++}
++
++bool GSDeviceVK::BuildTriangles(RaySet& set, const float* corners, u32 count)
++{
++	constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
++	if (!RayBufferFor(set.input, static_cast<VkDeviceSize>(count) * 9 * sizeof(float), usage, true))
++		return false;
++	std::memcpy(set.input.map, corners, static_cast<size_t>(count) * 9 * sizeof(float));
++	VkAccelerationStructureGeometryKHR g = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
++	g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
++	g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
++	g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
++	g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
++	g.geometry.triangles.vertexData.deviceAddress = set.input.address;
++	g.geometry.triangles.vertexStride = 3 * sizeof(float);
++	g.geometry.triangles.maxVertex = count * 3 - 1;
++	g.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
++	return BuildRaySet(set, g, count, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
++}
++
++bool GSDeviceVK::SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count)
++{
++	if (!m_rays.usable)
++		return false;
++	EndRenderPass();
++	if (world && world_count)
++	{
++		RaySet* const set = FreeRaySet(m_rays.world);
++		if (set && BuildTriangles(*set, world, world_count))
++			m_rays.world_now = set;
++	}
++	m_rays.scene_now = nullptr;
++	RaySet* mine = nullptr;
++	if (player && player_count)
++	{
++		mine = FreeRaySet(m_rays.player);
++		if (mine && !BuildTriangles(*mine, player, player_count))
++			mine = nullptr;
++	}
++	if (!m_rays.world_now && !mine)
++		return false;
++	RaySet* const scene = FreeRaySet(m_rays.scene);
++	if (!scene || !RayBufferFor(scene->input, 2 * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true))
++		return false;
++	VkAccelerationStructureInstanceKHR list[2] = {};
++	u32 count = 0;
++	for (int i = 0; i < 2; i++)
++	{
++		RaySet* const set = i ? mine : m_rays.world_now;
++		if (!set)
++			continue;
++		set->used = GetCurrentFenceCounter();
++		VkAccelerationStructureInstanceKHR& one = list[count++];
++		one.transform.matrix[0][0] = one.transform.matrix[1][1] = one.transform.matrix[2][2] = 1.0f;
++		one.instanceCustomIndex = static_cast<u32>(i);
++		one.mask = 0xFF;
++		one.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
++		one.accelerationStructureReference = set->address;
++	}
++	std::memcpy(scene->input.map, list, sizeof(list));
++	VkAccelerationStructureGeometryKHR g = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
++	g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
++	g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
++	g.geometry.instances.data.deviceAddress = scene->input.address;
++	if (!BuildRaySet(*scene, g, count, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR))
++		return false;
++	if (scene->descriptor == VK_NULL_HANDLE)
++	{
++		const VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, m_rays.pool, 1, &m_rays.set_layout};
++		if (vkAllocateDescriptorSets(m_device, &ai, &scene->descriptor) != VK_SUCCESS)
++			return scene->descriptor = VK_NULL_HANDLE, false;
++	}
++	const VkWriteDescriptorSetAccelerationStructureKHR what = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, nullptr, 1, &scene->as};
++	const VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &what, scene->descriptor, 0, 0, 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
++		nullptr, nullptr, nullptr};
++	vkUpdateDescriptorSets(m_device, 1, &write, 0, nullptr);
++	m_rays.scene_now = scene;
++	return true;
++}
++
++void GSDeviceVK::DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32])
++{
++	if (!m_rays.scene_now || !depth || !target || target->GetFormat() != GSTexture::Format::Color)
++		return;
++	const GSVector4i dRect = target->GetRect();
++	EndRenderPass();
++	OMSetRenderTargets(target, nullptr, dRect);
++	SetUtilityTexture(depth, m_point_sampler);
++	SetUtilityTexture2(nullptr);
++	BeginRenderPassForStretchRect(static_cast<GSTextureVK*>(target), dRect, dRect, false);
++	SetPipeline(m_rays.shadow);
++	SetUtilityPushConstants(params, sizeof(float) * 32);
++	// the textures first (their layout is this pipeline's first set too), then the scene; the draw then finds nothing left to set
++	if (ApplyUtilityState())
++	{
++		vkCmdBindDescriptorSets(GetCurrentCommandBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_rays.pipeline_layout, 1, 1, &m_rays.scene_now->descriptor, 0, nullptr);
++		m_rays.scene_now->used = GetCurrentFenceCounter();
++		if (m_rays.world_now)
++			m_rays.world_now->used = GetCurrentFenceCounter();
++		DrawStretchRect(GSVector4(0.0f, 0.0f, 1.0f, 1.0f), GSVector4(dRect), target->GetSize());
++	}
++	EndRenderPass();
++}
++
++void GSDeviceVK::DestroyRays()
++{
++	for (auto* sets : {&m_rays.world, &m_rays.player, &m_rays.scene})
++		for (std::unique_ptr<RaySet>& set : *sets)
++		{
++			if (set->as != VK_NULL_HANDLE)
++				m_rays.DestroyAccelerationStructure(m_device, set->as, nullptr);
++			RayBufferFree(set->input);
++			RayBufferFree(set->storage);
++			RayBufferFree(set->scratch);
++		}
++	if (m_rays.shadow != VK_NULL_HANDLE)
++		vkDestroyPipeline(m_device, m_rays.shadow, nullptr);
++	if (m_rays.pipeline_layout != VK_NULL_HANDLE)
++		vkDestroyPipelineLayout(m_device, m_rays.pipeline_layout, nullptr);
++	if (m_rays.pool != VK_NULL_HANDLE)
++		vkDestroyDescriptorPool(m_device, m_rays.pool, nullptr);
++	if (m_rays.set_layout != VK_NULL_HANDLE)
++		vkDestroyDescriptorSetLayout(m_device, m_rays.set_layout, nullptr);
++	m_rays = {};
++}
++
  void GSDeviceVK::DoFXAA(GSTexture* sTex, GSTexture* dTex)
  {
  	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
-@@ -3992,6 +4016,7 @@ bool GSDeviceVK::CreatePipelineLayouts()
+@@ -3992,6 +4263,7 @@ bool GSDeviceVK::CreatePipelineLayouts()
  
  	dslb.SetPushFlag();
  	dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_UTILITY_SAMPLERS, VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -6412,7 +7855,7 @@ index 3232ae2..b0418f0 100644
  	if ((m_utility_ds_layout = dslb.Create(dev)) == VK_NULL_HANDLE)
  		return false;
  	Vulkan::SetObjectName(dev, m_utility_ds_layout, "Convert descriptor layout");
-@@ -4541,6 +4566,47 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
+@@ -4541,9 +4813,104 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
  		Vulkan::SetObjectName(m_device, m_shadeboost_pipeline, "Shadeboost pipeline");
  	}
  
@@ -6455,15 +7898,73 @@ index 3232ae2..b0418f0 100644
 +		}
 +		if (vs != VK_NULL_HANDLE)
 +			vkDestroyShaderModule(m_device, vs, nullptr);
++		if (m_optional_extensions.ray_query)
++			CreateRays(*shader, rp);
 +	}
 +
  	return true;
  }
  
-@@ -4829,6 +4895,12 @@ void GSDeviceVK::DestroyResources()
++bool GSDeviceVK::CreateRays(const std::string& utility_source, VkRenderPass render_pass)
++{
++	Rays& r = m_rays;
++	const auto load = [this](auto& f, const char* name) { return (f = reinterpret_cast<std::remove_reference_t<decltype(f)>>(vkGetDeviceProcAddr(m_device, name))) != nullptr; };
++	if (!load(r.GetBufferDeviceAddress, "vkGetBufferDeviceAddressKHR") || !load(r.CreateAccelerationStructure, "vkCreateAccelerationStructureKHR") ||
++		!load(r.DestroyAccelerationStructure, "vkDestroyAccelerationStructureKHR") || !load(r.GetBuildSizes, "vkGetAccelerationStructureBuildSizesKHR") ||
++		!load(r.CmdBuild, "vkCmdBuildAccelerationStructuresKHR") || !load(r.GetAddress, "vkGetAccelerationStructureDeviceAddressKHR"))
++		return false;
++	const VkDescriptorSetLayoutBinding binding = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
++	const VkDescriptorSetLayoutCreateInfo lci = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 1, &binding};
++	const VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 64};
++	const VkDescriptorPoolCreateInfo pci = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 64, 1, &size};
++	if (vkCreateDescriptorSetLayout(m_device, &lci, nullptr, &r.set_layout) != VK_SUCCESS || vkCreateDescriptorPool(m_device, &pci, nullptr, &r.pool) != VK_SUCCESS)
++		return false;
++	Vulkan::PipelineLayoutBuilder plb;
++	plb.AddPushConstants(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, CONVERT_PUSH_CONSTANTS_SIZE);
++	plb.AddDescriptorSet(m_utility_ds_layout);
++	plb.AddDescriptorSet(r.set_layout);
++	if ((r.pipeline_layout = plb.Create(m_device)) == VK_NULL_HANDLE)
++		return false;
++	const std::optional<std::string> source = ReadShaderSource("shaders/vulkan/rayshadow.glsl");
++	if (!source)
++		return false;
++	VkShaderModule vs = GetUtilityVertexShader(utility_source);
++	VkShaderModule ps = g_vulkan_shader_cache->GetRayFragmentShader(*source);
++	if (vs != VK_NULL_HANDLE && ps != VK_NULL_HANDLE)
++	{
++		Vulkan::GraphicsPipelineBuilder gpb;
++		SetPipelineProvokingVertex(m_features, gpb);
++		AddUtilityVertexAttributes(gpb);
++		gpb.SetPipelineLayout(r.pipeline_layout);
++		gpb.SetDynamicViewportAndScissorState();
++		gpb.AddDynamicState(VK_DYNAMIC_STATE_BLEND_CONSTANTS);
++		gpb.AddDynamicState(VK_DYNAMIC_STATE_LINE_WIDTH);
++		gpb.SetNoCullRasterizationState();
++		gpb.SetNoDepthTestState();
++		gpb.SetRenderPass(render_pass, 0);
++		gpb.SetVertexShader(vs);
++		gpb.SetFragmentShader(ps);
++		gpb.SetBlendAttachment(0, false, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD,
++			VK_COLOR_COMPONENT_A_BIT);
++		r.shadow = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(true), false);
++	}
++	if (vs != VK_NULL_HANDLE)
++		vkDestroyShaderModule(m_device, vs, nullptr);
++	if (ps != VK_NULL_HANDLE)
++		vkDestroyShaderModule(m_device, ps, nullptr);
++	r.usable = r.shadow != VK_NULL_HANDLE;
++	std::fprintf(stderr, "[rays] %s\n", r.usable ? "this card sends rays (Vulkan)" : "the ray shader did not build");
++	return r.usable;
++}
++
+ bool GSDeviceVK::CompileCASPipelines()
+ {
+ 	VkDevice dev = m_device;
+@@ -4829,6 +5196,13 @@ void GSDeviceVK::DestroyResources()
  		vkDestroyPipeline(m_device, m_fxaa_pipeline, nullptr);
  	if (m_shadeboost_pipeline != VK_NULL_HANDLE)
  		vkDestroyPipeline(m_device, m_shadeboost_pipeline, nullptr);
++	DestroyRays();
 +	for (VkPipeline& pipeline : m_scene_light_pipelines)
 +	{
 +		if (pipeline != VK_NULL_HANDLE)
@@ -6473,7 +7974,7 @@ index 3232ae2..b0418f0 100644
  
  	for (VkPipeline it : m_cas_pipelines)
  	{
-@@ -5178,6 +5250,7 @@ void GSDeviceVK::InitializeState()
+@@ -5178,6 +5552,7 @@ void GSDeviceVK::InitializeState()
  		m_tfx_textures[i] = m_null_texture.get();
  
  	m_utility_texture = m_null_texture.get();
@@ -6481,7 +7982,7 @@ index 3232ae2..b0418f0 100644
  
  	m_point_sampler = GetSampler(GSHWDrawConfig::SamplerSelector::Point());
  	if (m_point_sampler)
-@@ -5324,6 +5397,7 @@ void GSDeviceVK::InvalidateCachedState()
+@@ -5324,6 +5699,7 @@ void GSDeviceVK::InvalidateCachedState()
  	for (u32 i = 0; i < NUM_TFX_TEXTURES; i++)
  		m_tfx_textures[i] = m_null_texture.get();
  	m_utility_texture = m_null_texture.get();
@@ -6489,7 +7990,7 @@ index 3232ae2..b0418f0 100644
  	m_current_framebuffer = VK_NULL_HANDLE;
  	m_current_render_target = nullptr;
  	m_current_depth_target = nullptr;
-@@ -5530,6 +5604,27 @@ void GSDeviceVK::SetUtilityTexture(GSTexture* tex, VkSampler sampler)
+@@ -5530,6 +5906,27 @@ void GSDeviceVK::SetUtilityTexture(GSTexture* tex, VkSampler sampler)
  	m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
  }
  
@@ -6517,7 +8018,7 @@ index 3232ae2..b0418f0 100644
  void GSDeviceVK::SetUtilityPushConstants(const void* data, u32 size)
  {
  	vkCmdPushConstants(GetCurrentCommandBuffer(), m_utility_pipeline_layout,
-@@ -5551,6 +5646,11 @@ void GSDeviceVK::UnbindTexture(GSTextureVK* tex)
+@@ -5551,6 +5948,11 @@ void GSDeviceVK::UnbindTexture(GSTextureVK* tex)
  		m_utility_texture = m_null_texture.get();
  		m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
  	}
@@ -6529,7 +8030,7 @@ index 3232ae2..b0418f0 100644
  	if (m_current_render_target == tex || m_current_depth_target == tex)
  	{
  		EndRenderPass();
-@@ -5844,6 +5944,8 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
+@@ -5844,6 +6246,8 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
  		Vulkan::DescriptorSetUpdateBuilder dsub;
  		dsub.AddCombinedImageSamplerDescriptorWrite(
  			VK_NULL_HANDLE, 0, m_utility_texture->GetView(), m_utility_sampler, m_utility_texture->GetVkLayout());
@@ -6539,10 +8040,18 @@ index 3232ae2..b0418f0 100644
  	}
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
-index c245f34..b862cda 100644
+index c245f34..c53ed78 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
-@@ -386,7 +386,7 @@ public:
+@@ -47,6 +47,7 @@ public:
+ 		bool vk_khr_shader_non_semantic_info : 1;
+ 		bool vk_ext_attachment_feedback_loop_layout : 1;
+ 		bool vk_ext_fragment_shader_interlock : 1;
++		bool ray_query : 1; // ps2-native-recomp: VK_KHR_ray_query with what it needs
+ 	};
+ 
+ 	// Global state accessors
+@@ -386,7 +387,7 @@ public:
  	{
  		NUM_TFX_DYNAMIC_OFFSETS = 2,
  		NUM_UTILITY_SAMPLERS = 1,
@@ -6551,7 +8060,7 @@ index c245f34..b862cda 100644
  
  		NUM_CAS_PIPELINES = 2,
  	};
-@@ -446,6 +446,7 @@ private:
+@@ -446,6 +447,7 @@ private:
  	VkPipeline m_primid_image_setup_pipelines[2][4] = {}; // [depth][datm]
  	VkPipeline m_fxaa_pipeline = {};
  	VkPipeline m_shadeboost_pipeline = {};
@@ -6559,15 +8068,62 @@ index c245f34..b862cda 100644
  
  	VkPipeline GetConvertPipeline(ShaderConvertSelector shader) const
  	{
-@@ -491,6 +492,7 @@ private:
+@@ -491,6 +493,54 @@ private:
  	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
  		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
  	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
 +	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) final;
++
++	// ps2-native-recomp: rays through the scene's triangles (PS2_RAY_SHADOWS)
++	bool HasRays() final { return m_rays.usable; }
++	bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) final;
++	void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) final;
++	bool CreateRays(const std::string& utility_source, VkRenderPass render_pass);
++	void DestroyRays();
++	struct RayBuffer
++	{
++		VkBuffer buffer = VK_NULL_HANDLE;
++		VkDeviceMemory memory = VK_NULL_HANDLE;
++		VkDeviceSize size = 0;
++		VkDeviceAddress address = 0;
++		void* map = nullptr;
++	};
++	// a set of triangles, or the list of such sets, ready for rays, with the buffers it was made in; several of each kind, as the card may
++	// still be reading the last ones
++	struct RaySet
++	{
++		RayBuffer input, storage, scratch;
++		VkAccelerationStructureKHR as = VK_NULL_HANDLE;
++		VkDeviceAddress address = 0;
++		VkDescriptorSet descriptor = VK_NULL_HANDLE;
++		u64 used = 0; // the command buffer that last used it
++	};
++	struct Rays
++	{
++		bool usable = false;
++		PFN_vkGetBufferDeviceAddressKHR GetBufferDeviceAddress = nullptr;
++		PFN_vkCreateAccelerationStructureKHR CreateAccelerationStructure = nullptr;
++		PFN_vkDestroyAccelerationStructureKHR DestroyAccelerationStructure = nullptr;
++		PFN_vkGetAccelerationStructureBuildSizesKHR GetBuildSizes = nullptr;
++		PFN_vkCmdBuildAccelerationStructuresKHR CmdBuild = nullptr;
++		PFN_vkGetAccelerationStructureDeviceAddressKHR GetAddress = nullptr;
++		VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
++		VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
++		VkDescriptorPool pool = VK_NULL_HANDLE;
++		VkPipeline shadow = VK_NULL_HANDLE;
++		std::vector<std::unique_ptr<RaySet>> world, player, scene;
++		RaySet* world_now = nullptr;
++		RaySet* scene_now = nullptr;
++	} m_rays;
++	bool RayBufferFor(RayBuffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool host);
++	void RayBufferFree(RayBuffer& b);
++	RaySet* FreeRaySet(std::vector<std::unique_ptr<RaySet>>& sets);
++	bool BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type);
++	bool BuildTriangles(RaySet& set, const float* corners, u32 count);
  	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
  
  	bool DoCAS(
-@@ -675,6 +677,7 @@ public:
+@@ -675,6 +725,7 @@ public:
  	void SetLineWidth(float width);
  
  	void SetUtilityTexture(GSTexture* tex, VkSampler sampler);
@@ -6575,13 +8131,85 @@ index c245f34..b862cda 100644
  	void SetUtilityPushConstants(const void* data, u32 size);
  	void UnbindTexture(GSTextureVK* tex);
  
-@@ -769,6 +772,7 @@ private:
+@@ -769,6 +820,7 @@ private:
  	std::array<u32, NUM_TFX_DYNAMIC_OFFSETS> m_tfx_dynamic_offsets{};
  
  	const GSTextureVK* m_utility_texture = nullptr;
 +	const GSTextureVK* m_utility_texture2 = nullptr; // ps2-native-recomp: binding 1 of the utility layout (the scene lighting pass)
  	VkSampler m_utility_sampler = VK_NULL_HANDLE;
  	VkDescriptorSet m_utility_descriptor_set = VK_NULL_HANDLE;
+ 
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.cpp b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.cpp
+index f7edbbe..913fab7 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.cpp
+@@ -109,6 +109,7 @@ static void FillPipelineCacheHeader(VK_PIPELINE_CACHE_HEADER* header)
+ 	X(shaderc_compile_options_set_generate_debug_info) \
+ 	X(shaderc_compile_options_set_optimization_level) \
+ 	X(shaderc_compile_options_set_target_env) \
++	X(shaderc_compile_options_set_target_spirv) \
+ 	X(shaderc_compile_into_spv) \
+ 	X(shaderc_result_release) \
+ 	X(shaderc_result_get_length) \
+@@ -232,7 +233,7 @@ static const char* compilation_status_to_string(shaderc_compilation_status statu
+ 	return "unknown_error";
+ }
+ 
+-std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileShaderToSPV(u32 stage, std::string_view source, bool debug)
++std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileShaderToSPV(u32 stage, std::string_view source, bool debug, bool rays)
+ {
+ 	std::optional<VKShaderCache::SPIRVCodeVector> ret;
+ 	if (!dyn_shaderc::Open())
+@@ -244,7 +245,9 @@ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileShaderToSPV(
+ 	pxAssertRel(options, "shaderc_compile_options_initialize() failed");
+ 
+ 	dyn_shaderc::shaderc_compile_options_set_source_language(options, shaderc_source_language_glsl);
+-	dyn_shaderc::shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, 0);
++	dyn_shaderc::shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, rays ? shaderc_env_version_vulkan_1_2 : 0);
++	if (rays) // ps2-native-recomp: ray queries need SPIR-V 1.4
++		dyn_shaderc::shaderc_compile_options_set_target_spirv(options, shaderc_spirv_version_1_4);
+ #ifdef SHADERC_PCSX2_CUSTOM
+ 	dyn_shaderc::shaderc_compile_options_set_generate_debug_info(options, debug,
+ 		debug && GSDeviceVK::GetInstance()->GetOptionalExtensions().vk_khr_shader_non_semantic_info);
+@@ -684,6 +687,17 @@ VkShaderModule VKShaderCache::GetComputeShader(std::string_view shader_code)
+ 	return GetShaderModule(shaderc_glsl_compute_shader, std::move(shader_code));
+ }
+ 
++VkShaderModule VKShaderCache::GetRayFragmentShader(std::string_view shader_code)
++{
++	const std::optional<SPIRVCodeVector> spv = CompileShaderToSPV(static_cast<u32>(shaderc_glsl_fragment_shader), shader_code, false, true);
++	if (!spv.has_value())
++		return VK_NULL_HANDLE;
++	const VkShaderModuleCreateInfo ci = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, nullptr, 0, spv->size() * sizeof(SPIRVCodeType), spv->data()};
++	VkShaderModule mod;
++	const VkResult res = vkCreateShaderModule(GSDeviceVK::GetInstance()->GetDevice(), &ci, nullptr, &mod);
++	return res == VK_SUCCESS ? mod : VK_NULL_HANDLE;
++}
++
+ std::optional<VKShaderCache::SPIRVCodeVector> VKShaderCache::CompileAndAddShaderSPV(
+ 	const CacheIndexKey& key, std::string_view shader_code)
+ {
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.h b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.h
+index 5a3a851..7332ccf 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.h
++++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/VKShaderCache.h
+@@ -32,6 +32,8 @@ public:
+ 	VkShaderModule GetVertexShader(std::string_view shader_code);
+ 	VkShaderModule GetFragmentShader(std::string_view shader_code);
+ 	VkShaderModule GetComputeShader(std::string_view shader_code);
++	/// ps2-native-recomp: a fragment shader with ray queries (SPIR-V 1.4), compiled when asked for and not kept on disk.
++	VkShaderModule GetRayFragmentShader(std::string_view shader_code);
+ 
+ private:
+ 	// SPIR-V compiled code type
+@@ -73,7 +75,7 @@ private:
+ 	static std::string GetPipelineCacheBaseFileName(bool debug);
+ 	static CacheIndexKey GetCacheKey(u32 type, const std::string_view shader_code);
+ 	static std::optional<VKShaderCache::SPIRVCodeVector> CompileShaderToSPV(
+-		u32 stage, std::string_view source, bool debug);
++		u32 stage, std::string_view source, bool debug, bool rays = false);
+ 
+ 	void Open();
  
 diff --git a/recomp/vurecomp_gen.cpp b/recomp/vurecomp_gen.cpp
 index de8f71f..ff1c989 100644
@@ -10296,6 +11924,35 @@ index 4e0cace..f7a419d 100755
  }
  
  echo "== [3/6] machine code to C++"
+diff --git a/scripts/rayshadow_dxil.sh b/scripts/rayshadow_dxil.sh
+new file mode 100755
+index 0000000..3432ee2
+--- /dev/null
++++ b/scripts/rayshadow_dxil.sh
+@@ -0,0 +1,23 @@
++#!/bin/bash
++# Compiles the ray shadows' shader for Direct3D 12 (needs Microsoft's dxc) into the header the renderer has it from:
++#   scripts/rayshadow_dxil.sh /path/to/dxc
++set -e
++dxc=${1:-dxc}
++root=$(cd "$(dirname "$0")/.." && pwd)
++src=$root/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl
++out=$root/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h
++tmp=$(mktemp -d)
++"$dxc" -nologo -T vs_6_5 -E vs_main -O3 -Fo "$tmp/vs" "$src"
++"$dxc" -nologo -T ps_6_5 -E ps_main -O3 -Fo "$tmp/ps" "$src"
++{
++	echo "// SPDX-FileCopyrightText: 2026 ps2-native-recomp"
++	echo "// SPDX-License-Identifier: GPL-3.0+"
++	echo "// Made by scripts/rayshadow_dxil.sh from bin/resources/shaders/dx11/rayshadow.hlsl; not to be edited."
++	echo "#pragma once"
++	for s in vs ps; do
++		echo "static constexpr unsigned char s_rayshadow_$s[] = {"
++		od -An -v -tu1 -w32 "$tmp/$s" | sed 's/^ */\t/; s/  */,/g; s/$/,/'
++		echo "};"
++	done
++} > "$out"
++rm -r "$tmp"
 diff --git a/scripts/scene_hook.py b/scripts/scene_hook.py
 new file mode 100644
 index 0000000..73119ef

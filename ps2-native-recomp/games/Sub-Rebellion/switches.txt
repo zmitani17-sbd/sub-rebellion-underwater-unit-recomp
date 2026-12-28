@@ -61,6 +61,9 @@ PS2_LENS=0
 # around the camera it reaches, in the game's units. 0 = the screen-space shadows only (these come and go as the camera turns, so with the
 # map they are left out). The log says now and then how long the map takes ("[shadow map] ... drawn in ... ms; frames waited ...").
 PS2_SHADOW_MAP=0
+# The same shadows by rays through the scene's own triangles instead of the map, so many rays a pixel (8 is a good number; 1 = hard edges). For
+# cards with ray tracing (Direct3D 12 with DXR 1.1, or Vulkan with ray queries); on others the map draws them. Live in the game on Direct3D 12.
+PS2_RAY_SHADOWS=0
 PS2_SHADOW_MAP_SIZE=2048
 PS2_SHADOW_MAP_RANGE=1600
 # How far past the edges of the screen the game draws, in screen widths and heights (1 = as the game has it, up to 6). What lies off the

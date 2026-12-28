@@ -90,6 +90,7 @@ leave the HUD alone.
 | `PS2_WATER_COLOUR` | Things deeper than you get darker, shallower ones brighter, distant ones toward the water's hue |
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
+| `PS2_RAY_SHADOWS` | The sun's shadows by rays through the scene's own triangles, so many a pixel (8 is a good number), in place of the shadow map's (off by default). Direct3D 12 with DXR 1.1 or Vulkan with ray queries; other cards keep the map. What the view has left stays in the scene for the rays, by the same rules as in the map. The Direct3D 12 shader comes compiled (`scripts/rayshadow_dxil.sh` makes it) |
 | `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |

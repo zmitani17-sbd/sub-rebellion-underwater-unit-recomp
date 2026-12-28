@@ -6819,7 +6819,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..d9ebcca 100644
+index 375ba70..c581bfe 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6888,7 +6888,7 @@ index 375ba70..d9ebcca 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2134 @@ struct Guard
+@@ -599,10 +623,2144 @@ struct Guard
  };
  Guard g_guard;
  
@@ -7017,8 +7017,11 @@ index 375ba70..d9ebcca 100644
 +	bool g_grid_ok = false;
 +	double g_tick_ms = 33.37;                             // the game's frame (two refreshes), for the schedule running
 +	double g_last_t = 0.0;                                // how far along the last drawing of the schedule running was
-+	u64 g_win_slots = 0, g_win_missed = 0;                // this window's drawings due, and those late or cut short
-+	std::chrono::steady_clock::time_point g_win_start, g_div_hold;
++	// adapt_rate: when the last four hiccups were, whether the last drawing due was missed; not faster before, not slower before; when it
++	// last went faster, and how long the next slower spell lasts at least (seconds)
++	std::chrono::steady_clock::time_point g_hiccup[4], g_div_hold, g_div_settle, g_div_up;
++	bool g_missed_last = false;
++	double g_div_wait = 2.0;
 +
 +	// the screen's refreshes as the desktop compositor gives them (Windows): the time of one and their spacing, asked again every half
 +	// second. False where it is not known
@@ -7105,36 +7108,41 @@ index 375ba70..d9ebcca 100644
 +		g_grid -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double, std::milli>(0.25 * phase));
 +	}
 +
-+	// fewer drawings (a half, a third of the screen's refreshes) when they come late or are cut short, more again when all is well for a
-+	// while: steps of whole refreshes, so each drawing stays on screen as long as the others
-+	void adapt_rate(bool missed)
++	// fewer drawings (a half, a third of the screen's refreshes) when the machine cannot keep up, more again when it can: steps of whole
++	// refreshes, so each drawing stays on screen as long as the others. One late drawing is a hiccup (the system, a new texture, the card
++	// changing its clock), seen for a hundredth of a second; half the rate for seconds because of it was far worse, and at a high resolution
++	// one every few seconds kept 160 at 80. So only what goes on counts: four hiccups within a second (drawings left out one right after the
++	// other are one), or drawings that take nearly all of their time
++	void adapt_rate(bool missed, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now())
 +	{
-+		using clock = std::chrono::steady_clock;
-+		const auto now = clock::now();
-+		if (g_win_start.time_since_epoch().count() == 0)
-+			g_win_start = now;
-+		g_win_slots++;
-+		if (missed)
-+			g_win_missed++;
-+		const double cost_share = g_cost_ms / period_ms();
-+		if (g_div < 3 && (cost_share > 0.9 || (g_win_slots >= 20 && g_win_missed * 50 > g_win_slots)))
++		const auto seconds = [](double s) { return std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(s)); };
++		if (missed && !g_missed_last)
 +		{
++			for (int i = 3; i > 0; i--)
++				g_hiccup[i] = g_hiccup[i - 1];
++			g_hiccup[0] = now;
++		}
++		g_missed_last = missed;
++		const bool dear = g_cost_ms > 0.9 * period_ms();
++		if (g_div < 3 && now >= g_div_settle && (dear || (missed && g_hiccup[3].time_since_epoch().count() != 0 && now - g_hiccup[3] < seconds(1.0))))
++		{
++			// too much soon after going faster: the next try comes later (2 seconds, 4, 8, at most 16)
++			g_div_wait = now - g_div_up < seconds(5.0) ? std::min(16.0, g_div_wait * 2.0) : 2.0;
 +			g_div++;
-+			g_div_hold = now + std::chrono::seconds(4);
-+			g_win_slots = g_win_missed = 0;
-+			g_win_start = now;
++			g_div_hold = now + seconds(g_div_wait);
++			g_div_settle = now + seconds(0.5); // time for the slower rate to show
++			std::fill(std::begin(g_hiccup), std::end(g_hiccup), std::chrono::steady_clock::time_point{});
 +			return;
 +		}
-+		if (now - g_win_start < std::chrono::seconds(2))
-+			return;
-+		// a whole window without a miss, and the card with time to spare at the faster rate: one step faster
-+		if (g_div > 1 && now >= g_div_hold && g_win_missed == 0 && g_cost_ms < 0.6 * 1000.0 * (g_div - 1) / std::max(1, g_target))
++		// at most one hiccup in the last second, and the card with time to spare at the faster rate: one step faster
++		if (g_div > 1 && now >= g_div_hold && (g_hiccup[1].time_since_epoch().count() == 0 || now - g_hiccup[1] > seconds(1.0)) &&
++			g_cost_ms < 0.6 * 1000.0 * (g_div - 1) / std::max(1, g_target))
 +		{
 +			g_div--;
-+			g_div_hold = now + std::chrono::seconds(4);
++			g_div_up = now;
++			g_div_hold = now + seconds(1.0);
++			g_div_settle = now + seconds(0.5);
 +		}
-+		g_win_slots = g_win_missed = 0;
-+		g_win_start = now;
 +	}
 +
 +	void cap_down(int k)
@@ -8742,7 +8750,9 @@ index 375ba70..d9ebcca 100644
 +			g_target = std::clamp(std::clamp(live, 60, 300), 60, g_most);
 +			g_div = 1;
 +			g_grid_ok = false;
-+			g_win_start = {};
++			g_div_hold = g_div_settle = g_div_up = {};
++			g_div_wait = 2.0;
++			std::fill(std::begin(g_hiccup), std::end(g_hiccup), std::chrono::steady_clock::time_point{});
 +			std::fprintf(stderr, "[smooth] now up to %d pictures a second\n", g_target);
 +		}
 +		int k = static_cast<int>(std::lround(g_target * tick_ms / 1000.0));
@@ -9023,7 +9033,7 @@ index 375ba70..d9ebcca 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2774,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2784,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -9036,7 +9046,7 @@ index 375ba70..d9ebcca 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2787,7 @@ void gif_reset()
+@@ -635,6 +2797,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -9044,7 +9054,7 @@ index 375ba70..d9ebcca 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2796,7 @@ void reset(bool power_on)
+@@ -643,6 +2806,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -9052,7 +9062,7 @@ index 375ba70..d9ebcca 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2806,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2816,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -9067,7 +9077,7 @@ index 375ba70..d9ebcca 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2822,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2832,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -9088,7 +9098,7 @@ index 375ba70..d9ebcca 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2844,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2854,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -9096,7 +9106,7 @@ index 375ba70..d9ebcca 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2861,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2871,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -9104,7 +9114,7 @@ index 375ba70..d9ebcca 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2869,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2879,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -9112,7 +9122,7 @@ index 375ba70..d9ebcca 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2877,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2887,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -9140,7 +9150,7 @@ index 375ba70..d9ebcca 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2961,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2971,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -9152,7 +9162,7 @@ index 375ba70..d9ebcca 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2974,7 @@ void wait_idle()
+@@ -785,6 +2984,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -9160,7 +9170,7 @@ index 375ba70..d9ebcca 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3085,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3095,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -9168,7 +9178,7 @@ index 375ba70..d9ebcca 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3120,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3130,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -9176,7 +9186,7 @@ index 375ba70..d9ebcca 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3148,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3158,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -9184,7 +9194,7 @@ index 375ba70..d9ebcca 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3182,26 @@ BackendStats stats()
+@@ -989,8 +3192,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -9211,7 +9221,7 @@ index 375ba70..d9ebcca 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3211,7 @@ void close()
+@@ -1000,7 +3221,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

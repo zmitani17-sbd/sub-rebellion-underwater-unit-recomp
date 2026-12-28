@@ -4452,7 +4452,7 @@ index 0000000..af181ff
 +	96,128,252,80,12,185,144,11,141,80,234,140,24,36,0,8,130,1,242,67,49,228,66,46,100,66,1,2,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..06c089d 100644
+index 98483f2..25ee5ad 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,22 @@
@@ -4506,7 +4506,7 @@ index 98483f2..06c089d 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +117,2411 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +117,2418 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -4583,6 +4583,8 @@ index 98483f2..06c089d 100644
 +	float s_fog_rgb[3] = {}; // the faded colour
 +	u32 s_fog_frame = 0xffffffffu, s_fog_seen = 0, s_frame_fog_last = 0;
 +	u32 s_sea_seen = 0; // the last frame whose fog had a colour (the menus' is black): only then is the picture one of the sea
++
++	bool s_smooth_clock = false; // the pictures come with smooth motion's own time (GSSetSmoothClock)
 +
 +	struct SceneInfo
 +	{
@@ -5114,6 +5116,7 @@ index 98483f2..06c089d 100644
 +			return;
 +		// the game draws most of its scene in several passes (the picture, the light on it, the fog), each time the same triangles: once
 +		// is enough for the map. A draw is known by its corners' positions
++		if (s_scene.whole)
 +		{
 +			u64 key = 0xcbf29ce484222325ull ^ count;
 +			for (u32 i = 0; i < count; i++)
@@ -5173,6 +5176,7 @@ index 98483f2..06c089d 100644
 +	{
 +		if (s_ao.done || !ShadowTransform() || s_shadow.tris.size() >= kMaxShadowFloats)
 +			return;
++		if (s_scene.whole)
 +		{
 +			const auto of = [](const GSVertex& g) { return static_cast<u64>(g.XYZ.U32[0]) << 32 | g.XYZ.Z; };
 +			u64 key = (of(a) ^ 3) * 0x9E3779B97F4A7C15ull; // each pass's again, as for whole draws
@@ -5589,10 +5593,11 @@ index 98483f2..06c089d 100644
 +						counts[k] += local[k];
 +			}
 +		};
-+		// half the processor's threads, at most 8 (PS2_SHADOW_MAP_THREADS sets the number)
++		// a quarter of the processor's threads, at most 3 (PS2_SHADOW_MAP_THREADS sets the number): there is a whole game frame for it, and
++		// eight at once took the processor from the thread that draws
 +		static const unsigned wanted_threads = [] {
 +			const char* text = std::getenv("PS2_SHADOW_MAP_THREADS");
-+			return text ? std::clamp(static_cast<unsigned>(std::atoi(text)), 1u, 32u) : std::clamp(std::thread::hardware_concurrency() / 2u, 1u, 8u);
++			return text ? std::clamp(static_cast<unsigned>(std::atoi(text)), 1u, 32u) : std::clamp(std::thread::hardware_concurrency() / 4u, 1u, 3u);
 +		}();
 +		const unsigned threads = wanted_threads;
 +		const int rows = (n + static_cast<int>(threads) - 1) / static_cast<int>(threads);
@@ -5684,11 +5689,13 @@ index 98483f2..06c089d 100644
 +		return true;
 +	}
 +
-+	// True when there is a map to use. A picture as it is waits for the map being drawn; one in between (PS2_SMOOTH) does not, it goes by
-+	// the map as the GPU has it: the map takes longer to draw than such a picture has time for, and each game frame's first ones came late.
++	// True when there is a map to use. With smooth motion (PS2_SMOOTH) no picture waits for the map being drawn: it goes by the map as the GPU
++	// has it, as the map takes longer to draw than a picture has time for. (Tests of it wait on a picture as it is: a slow machine's map
++	// would never be done in time.)
 +	bool ShadowReady()
 +	{
-+		s_shadow.busy = !s_scene.whole && s_shadow.job.valid() && s_shadow.texture[0] && s_shadow.up[0].built &&
++		static const bool patient = std::getenv("PS2_SMOOTH_DUMP") != nullptr;
++		s_shadow.busy = (s_smooth_clock && !(patient && s_scene.whole) || !s_scene.whole) && s_shadow.job.valid() && s_shadow.texture[0] && s_shadow.up[0].built &&
 +		                s_shadow.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
 +		if (s_shadow.busy)
 +			return true;
@@ -5910,7 +5917,7 @@ index 98483f2..06c089d 100644
 +			return;
 +		// a picture in between (PS2_SMOOTH) only uses the map: it looks past the edges of what the game drew for its own camera, so what
 +		// is missing there is not gone, and its things are a little off; taken into the map, shadows came and went with every turn
-+		if (!s_scene.whole)
++		if (!s_scene.whole || s_shadow.busy)
 +		{
 +			m.tris.clear();
 +			return;
@@ -6559,7 +6566,7 @@ index 98483f2..06c089d 100644
 +
 +namespace
 +{
-+	bool s_smooth_clock = false;
++
 +	double s_smooth_vsyncs = 0.0;
 +} // namespace
 +
@@ -6918,7 +6925,7 @@ index 98483f2..06c089d 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7555,158 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7562,158 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -7077,7 +7084,7 @@ index 98483f2..06c089d 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +8227,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +8234,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -7104,7 +7111,7 @@ index 98483f2..06c089d 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +8360,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +8367,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -7119,7 +7126,7 @@ index 98483f2..06c089d 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12875,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12882,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -8691,7 +8698,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..cabc28f 100644
+index 375ba70..8df705d 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -8760,7 +8767,7 @@ index 375ba70..cabc28f 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2172 @@ struct Guard
+@@ -599,10 +623,2186 @@ struct Guard
  };
  Guard g_guard;
  
@@ -8886,6 +8893,8 @@ index 375ba70..cabc28f 100644
 +	std::chrono::steady_clock::time_point g_last_start;   // when the last schedule began (its cadence, for the next)
 +	// by the clock (not for tests): drawings come on a grid at the screen's rate, or a half or a third of it when the card has no time for
 +	// every refresh, across the game's frames; each drawing is as far along as its time says
++	bool g_whole_drawn = false;                           // a picture of this game frame has changed the shadow map (GSSetWholePicture)
++	u32 g_log_steps = 0;                                  // how many of the grid's slowings have been logged
 +	int g_div = 1;                                        // the grid's step in refreshes of PS2_SMOOTH (1, 2, 3)
 +	std::chrono::steady_clock::time_point g_grid;         // the next drawing's time
 +	bool g_grid_ok = false;
@@ -8998,11 +9007,14 @@ index 375ba70..cabc28f 100644
 +		}
 +		g_missed_last = missed;
 +		const bool dear = g_cost_ms > 0.9 * period_ms();
-+		if (g_div < 3 && now >= g_div_settle && (dear || (missed && g_hiccup[3].time_since_epoch().count() != 0 && now - g_hiccup[3] < seconds(1.0))))
++		// (never so slow that nothing fits between the game's pictures)
++		if (g_div < 3 && std::lround(2.0 * g_vsync_ms * g_target / (1000.0 * (g_div + 1))) >= 2 && now >= g_div_settle && (dear || (missed && g_hiccup[3].time_since_epoch().count() != 0 && now - g_hiccup[3] < seconds(1.0))))
 +		{
 +			// too much soon after going faster: the next try comes later (2 seconds, 4, 8, at most 16)
 +			g_div_wait = now - g_div_up < seconds(5.0) ? std::min(16.0, g_div_wait * 2.0) : 2.0;
 +			g_div++;
++			if (g_log_steps++ < 40)
++				std::fprintf(stderr, "[smooth] slower, every %.1f ms: %s (%.1f ms a drawing)\n", period_ms(), dear ? "the drawings take nearly all of their time" : "four late within a second", g_cost_ms);
 +			g_div_hold = now + seconds(g_div_wait);
 +			g_div_settle = now + seconds(0.5); // time for the slower rate to show
 +			std::fill(std::begin(g_hiccup), std::end(g_hiccup), std::chrono::steady_clock::time_point{});
@@ -9010,7 +9022,7 @@ index 375ba70..cabc28f 100644
 +		}
 +		// at most one hiccup in the last second, and the card with time to spare at the faster rate: one step faster
 +		if (g_div > 1 && now >= g_div_hold && (g_hiccup[1].time_since_epoch().count() == 0 || now - g_hiccup[1] > seconds(1.0)) &&
-+			g_cost_ms < 0.6 * 1000.0 * (g_div - 1) / std::max(1, g_target))
++			g_cost_ms < 0.8 * 1000.0 * (g_div - 1) / std::max(1, g_target))
 +		{
 +			g_div--;
 +			g_div_up = now;
@@ -10360,9 +10372,12 @@ index 375ba70..cabc28f 100644
 +
 +	// the held picture as it is, drawn once more and not shown (the next one follows on from it): a picture of its own to the lighting, or
 +	// the next one, shown, would go without any (at 80 a second about every third game frame: the shadows flashed)
++	// It changes the shadow map only when no picture of this game frame has (two in a row, and the second waited for the first one's map)
 +	void replay_unseen()
 +	{
++		GSSetWholePicture(!g_whole_drawn);
 +		replay(g_held, 1.0f);
++		GSSetWholePicture(true);
 +		GSNextPicture();
 +	}
 +
@@ -10530,8 +10545,10 @@ index 375ba70..cabc28f 100644
 +	// what a picture took to draw and show (in the schedules and without): a running average
 +	void note_cost(double ms)
 +	{
++		// one that takes far longer than the others (a shader made, a texture read from the disc) says nothing about the next: counted as
++		// twice what is usual. When they all take longer the average is there within a few tens of pictures
 +		if (ms > 0.0 && ms < 1000.0)
-+			g_cost_ms = g_cost_ms <= 0.0 ? ms : g_cost_ms + (ms - g_cost_ms) * 0.1;
++			g_cost_ms = g_cost_ms <= 0.0 ? std::min(ms, 4.0) : g_cost_ms + (std::min(ms, 2.0 * g_cost_ms + 1.0) - g_cost_ms) * 0.1;
 +	}
 +
 +	// a vertical blank of the console
@@ -10708,6 +10725,7 @@ index 375ba70..cabc28f 100644
 +		}
 +		g_step_ms = all_at_once ? 0.0 : tick_ms / g_k;
 +		g_real_done = false;
++		g_whole_drawn = false;
 +		g_running = true;
 +		if (!all_at_once)
 +		{
@@ -10741,7 +10759,9 @@ index 375ba70..cabc28f 100644
 +		t = std::max(t, 0.02);
 +		g_last_t = t;
 +		const auto before = clock::now();
-+		GSSetWholePicture(last || since + p >= g_tick_ms - 0.01); // the last one before the next game frame is as near as they come
++		const bool whole = last || since + p >= g_tick_ms - 0.01; // the last one before the next game frame is as near as they come
++		g_whole_drawn = g_whole_drawn || whole;
++		GSSetWholePicture(whole);
 +		replay(g_held, static_cast<float>(t));
 +		GSSetWholePicture(true);
 +		present(static_cast<double>(g_last_content) + 2.0 * t);
@@ -10767,6 +10787,7 @@ index 375ba70..cabc28f 100644
 +		const bool last = g_next == g_k - 1;
 +		const float t = g_test_grid ? static_cast<float>(std::min(1.0, g_test_phase + g_next * g_test_step)) : static_cast<float>(g_next + 1) / static_cast<float>(g_k);
 +		const auto before = clock::now();
++		g_whole_drawn = g_whole_drawn || last;
 +		GSSetWholePicture(last);
 +		replay(g_held, last && !g_test_grid ? 1.0f : t);
 +		GSSetWholePicture(true);
@@ -10933,7 +10954,7 @@ index 375ba70..cabc28f 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2812,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2826,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -10946,7 +10967,7 @@ index 375ba70..cabc28f 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2825,7 @@ void gif_reset()
+@@ -635,6 +2839,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -10954,7 +10975,7 @@ index 375ba70..cabc28f 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2834,7 @@ void reset(bool power_on)
+@@ -643,6 +2848,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -10962,7 +10983,7 @@ index 375ba70..cabc28f 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2844,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2858,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -10977,7 +10998,7 @@ index 375ba70..cabc28f 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2860,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2874,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -10998,7 +11019,7 @@ index 375ba70..cabc28f 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2882,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2896,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -11006,7 +11027,7 @@ index 375ba70..cabc28f 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2899,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2913,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -11014,7 +11035,7 @@ index 375ba70..cabc28f 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2907,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2921,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -11022,7 +11043,7 @@ index 375ba70..cabc28f 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2915,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2929,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -11050,7 +11071,7 @@ index 375ba70..cabc28f 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2999,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +3013,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -11062,7 +11083,7 @@ index 375ba70..cabc28f 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +3012,7 @@ void wait_idle()
+@@ -785,6 +3026,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -11070,7 +11091,7 @@ index 375ba70..cabc28f 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3123,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3137,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -11078,7 +11099,7 @@ index 375ba70..cabc28f 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3158,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3172,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -11086,7 +11107,7 @@ index 375ba70..cabc28f 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3186,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3200,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -11094,7 +11115,7 @@ index 375ba70..cabc28f 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3220,26 @@ BackendStats stats()
+@@ -989,8 +3234,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -11121,7 +11142,7 @@ index 375ba70..cabc28f 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3249,7 @@ void close()
+@@ -1000,7 +3263,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

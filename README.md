@@ -53,6 +53,9 @@ everything on.
 - Shadows that no longer depend on where you look. The game only draws what the camera sees, so shadows used to come and go as
   you turned. They now come from the game's own map of the level.
 - Ray-traced sun shadows, for graphics cards that can do it (off by default)
+- Ray-traced lamps: the sub's headlight, explosions and torpedoes light up walls and the seabed, and whatever stands in the way
+  casts a shadow (off by default)
+- FSR 4, AMD's edge smoothing (off by default). It runs on an RX 9070 XT; its effect on speed has not been measured yet
 
 ## Performance
 
@@ -75,8 +78,9 @@ Playing by hand finds problems, but it cannot show that they are gone. So runs a
 for button, to check changes.
 
 - **Frame by frame.** The shadows are drawn alone and each frame is compared with the one before, with the camera's own movement
-  taken out. What is left is a shadow that jumped. In 6,800 frames of one recorded run, about 20 jumps came down to 6 places;
-  one was a real fault, since fixed, and the others were the camera or an object moving past.
+  taken out. What is left is a shadow that jumped. Four recorded runs, about 41,000 frames, were checked this way, once with
+  the shadow map and once with ray tracing. That found three real faults, all fixed since. What remains is camera cuts, menus
+  and things moving past.
 - **Against exact maths.** The ray-traced shadows were compared with a slow, exact calculation on a test frame: 38 of 28,672
   pixels differed.
 - **On the real PC.** Speed is only ever quoted from the PC above.
@@ -89,9 +93,8 @@ played on.
 ## What comes next
 
 1. Finish the shadow tests and turn steady shadows on for everyone
-2. FSR 4, AMD's sharper upscaling and edge smoothing
-3. Ray-traced lighting: the sub's lamps, torpedoes and explosions lighting the water around them, true reflections, and
-   particles that catch the light
+2. Measure what FSR 4 and the ray-traced lamps cost, and tune them
+3. More ray tracing: true reflections, and particles that catch the light
 
 These are plans, not promises.
 

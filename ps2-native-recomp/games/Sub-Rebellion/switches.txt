@@ -66,7 +66,7 @@ PS2_SHADOW_MAP_RANGE=1600
 # How far past the edges of the screen the game draws, in screen widths and heights (1 = as the game has it, up to 6). What lies off the
 # screen is never shown, but it reaches the shadow map, so buildings beside and above you cast their shadows straight away instead of only
 # after you have looked at them. 4 reaches about 77 degrees to each side of straight ahead.
-PS2_VU1_GUARD_BAND=0
+PS2_VU1_GUARD_BAND=1.5
 # Soft shadow edges that harden where a shadow meets what casts it (like AMD's contact hardening shadows): the higher up the caster,
 # the softer the edge. 100 = as the sun's disc and the waves spread the light; 0 = sharp; up to 400.
 PS2_SHADOW_SOFTNESS=100

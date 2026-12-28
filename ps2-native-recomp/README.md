@@ -150,8 +150,9 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   the picture's camera and out again by the one before), the player's own matrix for the player's
   sub, and the shape found the same in the picture before for whatever moves by itself (enemies,
   shots). A corner the game's clipper made (on the near plane, or far off the screen) stays where it
-  is: it sits on the plane from picture to picture, not on the world. A corner on the picture's edge
-  keeps its place across the edge, so turning leaves no gap there.
+  is: it sits on the plane from picture to picture, not on the world. Corners
+  cut at the picture's edge move with the rest (held there, they sheared whatever hung on them);
+  `PS2_VU1_GUARD_BAND=1.5` has the game draw past its edges, so turning leaves no bare strip there.
 - Only the game's 3D picture (packed vertices from its vector unit) moves. What the main CPU writes as
   registers (the HUD, its marks, text) stays as drawn, wherever its Z is (the HUD's sprites sit at Z
   60, beyond the far plane). A shape moves whole or not at all, and a picture where more than a tenth
@@ -165,7 +166,9 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   as long as the others; back up after four seconds without trouble. The game's cadence is kept (the
   last schedule's start a game frame on, nudged toward when this thread gets to the vertical blank).
   Tests (`PS2_SMOOTH_DUMP`) still draw a fixed number per frame, at once.
-- A picture that comes without the game's camera gets one worked out from the two before. A download
+- The game's camera is checked against the scenery (shapes found the same in both pictures) and used
+  when it fits. When it does not, or none came, the camera's movement is measured from the scenery
+  itself; when that is not possible either, there is no picture in between. A download
   or a register read in the middle of a picture sends what is held of it so far and keeps the picture
   whole for its schedule; after the depth round trip it is shown as it is.
 - Only while the game shows a new picture every second refresh, and only as many pictures in between

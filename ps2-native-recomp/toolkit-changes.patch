@@ -6733,7 +6733,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..70e099f 100644
+index 375ba70..61e0e15 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6801,7 +6801,7 @@ index 375ba70..70e099f 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +622,1808 @@ struct Guard
+@@ -599,10 +622,1851 @@ struct Guard
  };
  Guard g_guard;
  
@@ -7617,6 +7617,7 @@ index 375ba70..70e099f 100644
 +		f.ok = f.agree >= 10 && groups.size() >= 4 && f.agree * 10 >= f.pairs * 3;
 +		return f;
 +	}
++	u64 g_log_sheets = 0; // picture-wide passes kept in place that the camera would have moved
 +	u64 g_log_fits = 0, g_log_nofit = 0, g_log_late_cam = 0;
 +
 +	// the held picture against the one before: where each vertex was. The 3D follows the camera (each vertex taken to the world by this
@@ -7809,6 +7810,14 @@ index 375ba70..70e099f 100644
 +		double check_guess = 0.0, check_moved = 0.0;
 +		u64 check_n = 0;
 +		std::vector<double> cam_x, cam_y, cam_z;
++		// every buffer pictures have been drawn into lately (a pass may read one from further back than the picture before)
++		static std::unordered_map<s32, u64> drawn_into;
++		for (const auto& [fbp, n] : b.targets)
++			drawn_into[static_cast<s32>(fbp)] = g_vsyncs;
++		std::unordered_map<s32, bool> laid;
++		for (const auto& [fbp, when] : drawn_into)
++			if (g_vsyncs - when < 16)
++				laid[fbp] = true;
 +		for (const Group& g : b.groups)
 +		{
 +			if (!g.count)
@@ -7847,7 +7856,29 @@ index 375ba70..70e099f 100644
 +				}
 +			}
 +			// a pass reading a picture drawn in this frame (the game's own full-screen copies and wobble) is 2D whatever its depth says
-+			const bool reads_picture = g.tex_page >= 0 && b.targets.count(static_cast<u32>(g.tex_page)) != 0;
++			// one reading the picture before (the other of the two buffers shown by turns: the game's motion blur lays it over the new one) too
++			const bool reads_picture = g.tex_page >= 0 && (b.targets.count(static_cast<u32>(g.tex_page)) != 0 || a.targets.count(static_cast<u32>(g.tex_page)) != 0 ||
++				static_cast<u32>(g.tex_page) == g_disp_now || static_cast<u32>(g.tex_page) == g_disp_other || laid.count(g.tex_page) != 0);
++			// and so is an upright rectangle the size of the screen, whatever it shows: nothing in the world is that
++			bool sheet = false;
++			if (g.count <= 64 && g.span >= 300 * 16)
++			{
++				u32 x0 = ~0u, x1 = 0, y0 = ~0u, y1 = 0;
++				for (u32 i = 0; i < g.count; i++)
++				{
++					const Vertex& v = b.verts[g.first + i];
++					x0 = std::min<u32>(x0, v.x);
++					x1 = std::max<u32>(x1, v.x);
++					y0 = std::min<u32>(y0, v.y);
++					y1 = std::max<u32>(y1, v.y);
++				}
++				sheet = x1 - x0 >= static_cast<u32>(std::fabs(now.fx) * 2.0 * 16.0 * 0.75) && y1 - y0 >= static_cast<u32>(std::fabs(now.fy) * 2.0 * 16.0 * 0.75);
++				for (u32 i = 0; sheet && i < g.count; i++)
++				{
++					const Vertex& v = b.verts[g.first + i];
++					sheet = (v.x - x0 <= 16 || x1 - v.x <= 16) && (v.y - y0 <= 16 || y1 - v.y <= 16);
++				}
++			}
 +			// the game's 3D picture comes from its vector unit, as packed vertices; what the main CPU writes as registers (the HUD, its
 +			// marks, text) is 2D wherever its Z puts it, and so is anything flat beyond the far plane (the HUD's sprites sit at Z 60)
 +			bool packed = true;
@@ -7862,7 +7893,19 @@ index 375ba70..70e099f 100644
 +			// depth (the HUD sits at Z 60 or at the very front)
 +			const bool speck = !packed && g.flat && g.depth && g.tex_page < 0 && g.count == 2 && g.span <= 8 * 16 &&
 +				b.verts[g.first].z > 10000u && b.verts[g.first].z < 0xF0000000u;
-+			const bool three_d = cameras && (g.depth || !g.flat || particle) && g.fbp == main_fbp && !reads_picture && (packed || speck) && !beyond;
++			const bool three_d = cameras && (g.depth || !g.flat || particle) && g.fbp == main_fbp && !reads_picture && !sheet && (packed || speck) && !beyond;
++			// what these rules kept in place that would have moved: said the first times, and counted
++			if (packed && !beyond && cameras && (g.depth || !g.flat) && g.fbp == main_fbp && (sheet || (reads_picture && b.targets.count(static_cast<u32>(g.tex_page)) == 0)))
++			{
++				g_log_sheets++;
++				static int told = 0;
++				if (told < 12)
++				{
++					told++;
++					std::fprintf(stderr, "[smooth] a picture-wide pass kept in place: %u corners, texture page %x, picture %x, depth %d flat %d, Z %u, %d wide%s\n", g.count,
++						static_cast<u32>(g.tex_page), main_fbp, g.depth ? 1 : 0, g.flat ? 1 : 0, b.verts[g.first].z, g.span / 16, sheet ? ", a sheet" : "");
++				}
++			}
 +			// the camera's (or, for the player's sub, its own) idea of where each vertex was
 +			bool camera_ok = false, player_group = false;
 +			if (three_d)
@@ -8248,10 +8291,10 @@ index 375ba70..70e099f 100644
 +		if (s < 10.0)
 +			return;
 +		std::fprintf(stderr, "[smooth] %.0f pictures a second (%llu of the game's, %.1f drawings each on average), %.0f %% of the vertices matched, "
-+			"%llu drawings late and left out, %llu cut short by the next picture, %llu jumps shown as they are, %.2f ms a drawing, drawing every %.2f ms%s; the game's camera late or missing %llu times: measured from the scenery %llu, not possible %llu\n", static_cast<double>(g_log_presents) / s, static_cast<unsigned long long>(g_log_ticks),
++			"%llu drawings late and left out, %llu cut short by the next picture, %llu jumps shown as they are, %.2f ms a drawing, drawing every %.2f ms%s; the game's camera late or missing %llu times: measured from the scenery %llu, not possible %llu; %llu picture-wide passes kept in place\n", static_cast<double>(g_log_presents) / s, static_cast<unsigned long long>(g_log_ticks),
 +			g_log_ticks ? static_cast<double>(g_log_k) / static_cast<double>(g_log_ticks) : 0.0,
 +			g_log_verts ? 100.0 * static_cast<double>(g_log_matched) / static_cast<double>(g_log_verts) : 0.0, static_cast<unsigned long long>(g_log_late), static_cast<unsigned long long>(g_log_cut), static_cast<unsigned long long>(g_log_jumps), g_cost_ms, halves() ? g_vsync_ms : period_ms(), g_screen.ok && !halves() ? " (locked to the screen's refresh)" : "",
-+			static_cast<unsigned long long>(g_log_late_cam), static_cast<unsigned long long>(g_log_fits), static_cast<unsigned long long>(g_log_nofit));
++			static_cast<unsigned long long>(g_log_late_cam), static_cast<unsigned long long>(g_log_fits), static_cast<unsigned long long>(g_log_nofit), static_cast<unsigned long long>(g_log_sheets));
 +		g_log_presents = g_log_ticks = g_log_matched = g_log_verts = g_log_late = g_log_k = g_log_jumps = g_log_cut = 0;
 +		g_log_at = now;
 +	}
@@ -8610,7 +8653,7 @@ index 375ba70..70e099f 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2447,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2490,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -8623,7 +8666,7 @@ index 375ba70..70e099f 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2460,7 @@ void gif_reset()
+@@ -635,6 +2503,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -8631,7 +8674,7 @@ index 375ba70..70e099f 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2469,7 @@ void reset(bool power_on)
+@@ -643,6 +2512,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -8639,7 +8682,7 @@ index 375ba70..70e099f 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2479,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2522,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -8654,7 +8697,7 @@ index 375ba70..70e099f 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2495,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2538,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -8675,7 +8718,7 @@ index 375ba70..70e099f 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2517,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2560,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -8683,7 +8726,7 @@ index 375ba70..70e099f 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2534,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2577,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -8691,7 +8734,7 @@ index 375ba70..70e099f 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2542,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2585,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -8699,7 +8742,7 @@ index 375ba70..70e099f 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2550,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2593,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -8727,7 +8770,7 @@ index 375ba70..70e099f 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2634,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2677,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -8739,7 +8782,7 @@ index 375ba70..70e099f 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2647,7 @@ void wait_idle()
+@@ -785,6 +2690,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -8747,7 +8790,7 @@ index 375ba70..70e099f 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +2758,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +2801,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -8755,7 +8798,7 @@ index 375ba70..70e099f 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +2793,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +2836,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -8763,7 +8806,7 @@ index 375ba70..70e099f 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +2821,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +2864,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -8771,7 +8814,7 @@ index 375ba70..70e099f 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +2855,26 @@ BackendStats stats()
+@@ -989,8 +2898,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -8798,7 +8841,7 @@ index 375ba70..70e099f 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +2884,7 @@ void close()
+@@ -1000,7 +2927,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

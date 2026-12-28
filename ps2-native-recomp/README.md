@@ -177,6 +177,9 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
   than the game would show it; it is still about one game frame behind, as any frame interpolation is.
 - `PS2_SMOOTH=60` is the simple mode: one picture halfway between the game's pictures, then the
   game's own, always in that pattern (no grid). Not yet tried at full speed on a real card.
+- Passes over the whole picture stay in place: one reading either of the two shown buffers (a motion
+  blur laying the picture before over the new one) or any upright rectangle the size of the screen.
+  The log counts them and describes the first few.
 - The drifting specks in the water and small particles move with the camera like the scenery.
 - `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves
   every drawing as a picture and draws them at once.

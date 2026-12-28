@@ -60,7 +60,7 @@ $Steps = @(
     (Step 'Ray-traced shadows' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_RAY_SHADOWS = '4' }) "The same sun shadows, by rays through the scene. Needs a graphics card with ray tracing; without one the normal shadows stay.`r`nWatch for: shadows where nothing stands, grain in soft shadows, shadows that move or vanish, frame drops." $true),
     (Step 'Ray-traced lamps' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_HEADLIGHTS = '60'; PS2_RAY_LIGHTS = '2' }) "The sub's headlight lights the place, and what stands in the way casts shadows in its light. Weapons do not change the light. Needs a graphics card with ray tracing.`r`nWatch for: light through walls, blinking, frame drops." $true),
     (Step 'Ray-traced reflections' ([ordered]@{ PS2_SHADOW_MAP = '100'; PS2_REFLECTIONS = '50'; PS2_RAY_REFLECTIONS = '1' }) "The water's surface mirrors the buildings and the seabed in their true shape, also those off the screen. Look up at the surface at a slant. Needs a graphics card with ray tracing.`r`nWatch for: shapes in the surface that jump or flicker, frame drops." $true),
-    (Step 'FSR 4 smoothing' ([ordered]@{ PS2_FSR = '1' }) "Smooth edges and a calmer picture in motion, by AMD's FSR at the picture's own size (FSR 4 on RX 9000 cards, else FSR 3.1). Direct3D 12 only.`r`nWatch for: trails behind moving things, smeared small particles, shaking edges." $true),
+    (Step 'FSR 4 upscaling' ([ordered]@{ PS2_FSR = '2' }) "The 3D picture is drawn at two thirds of the size you picked and AMD's FSR makes it full size (FSR 4 on RX 9000 cards, else FSR 3.1): faster, with smooth edges. The HUD stays at full size. Direct3D 12 only.`r`nWatch for: trails behind moving things, smeared small particles, shaking edges." $true),
     (Step 'Extra: sub headlights' ([ordered]@{ PS2_HEADLIGHTS = '60' }) "A beam of light from the sub's nose. Experimental, off in both sets.`r`nWatch for: a beam in the wrong place, flicker." $true),
     (Step 'Extra: bright window overhead' ([ordered]@{ PS2_SURFACE_WINDOW = '60' }) "A bright circle of sky when looking up at the surface. Experimental.`r`nWatch for: the window in the wrong place, hard edges." $true),
     (Step 'Extra: smoother effect edges' ([ordered]@{ PS2_LIGHT_TEMPORAL = '60' }) "Blends the lighting over frames for smoother edges. Experimental.`r`nWatch for: ghosting or smearing when moving." $true)
@@ -75,7 +75,7 @@ $Effects = @(
     (Fx 'Ripples on everything' 'PS2_CAUSTICS_WORLD' '35'), (Fx 'Light rays (added)' 'PS2_GODRAYS' '45'), (Fx 'Absorption' 'PS2_ABSORPTION' '40'),
     (Fx 'Shimmer' 'PS2_SHIMMER' '40'), (Fx 'Surroundings in reflections' 'PS2_REFLECTION_FILL' '80'),
     (Fx "Sub's lamp glow" 'PS2_SUB_LIGHTS' '140'), (Fx 'Shadows' 'PS2_SHADOW_MAP' '100'),
-    (Fx 'Ray-traced shadows' 'PS2_RAY_SHADOWS' '4'), (Fx 'Ray-traced lamps' 'PS2_RAY_LIGHTS' '2'), (Fx 'Ray-traced reflections' 'PS2_RAY_REFLECTIONS' '1'), (Fx 'FSR 4 smoothing' 'PS2_FSR' '1'),
+    (Fx 'Ray-traced shadows' 'PS2_RAY_SHADOWS' '4'), (Fx 'Ray-traced lamps' 'PS2_RAY_LIGHTS' '2'), (Fx 'Ray-traced reflections' 'PS2_RAY_REFLECTIONS' '1'),
     (Fx 'Extra: headlights' 'PS2_HEADLIGHTS' '60'),
     (Fx 'Extra: window overhead' 'PS2_SURFACE_WINDOW' '60'), (Fx 'Extra: smoother edges' 'PS2_LIGHT_TEMPORAL' '60')
 )
@@ -86,6 +86,7 @@ $State = [pscustomobject]@{
 }
 # Smooth motion as switches.txt has it now; the box puts back the same rate (60 when it was off)
 foreach ($line in $OriginalLines) {
+    if ($line -match '^\s*PS2_FSR\s*=\s*([1-5])\s*$') { $State.Forced['PS2_FSR'] = $Matches[1] }
     if ($line -match '^\s*PS2_SMOOTH\s*=\s*(\d+)') { $State.Smooth = $Matches[1]; if ([int]$Matches[1] -gt 0) { $State.SmoothOn = $Matches[1] } }
 }
 
@@ -119,6 +120,7 @@ function Refresh-Effects {
         [void][double]::TryParse([string]$set[$Effects[$i].Key], [ref]$v)
         $clbEffects.SetItemChecked($i, $v -gt 0)
     }
+    $cmbFsr.SelectedIndex = [math]::Max(0, [array]::IndexOf($FsrModes, [string]$set['PS2_FSR']))
     $State.Refreshing = $false
 }
 
@@ -356,9 +358,21 @@ $form.Controls.Add($lblFx)
 $clbEffects = New-Object System.Windows.Forms.CheckedListBox
 $clbEffects.CheckOnClick = $true
 $clbEffects.IntegralHeight = $false
-$clbEffects.SetBounds(770, 78, 296, 466)
+$clbEffects.SetBounds(770, 78, 296, 402)
 foreach ($fx in $Effects) { [void]$clbEffects.Items.Add($fx.Name) }
 $form.Controls.Add($clbEffects)
+$lblFsr = New-Object System.Windows.Forms.Label
+$lblFsr.Text = 'FSR 4 (drawn smaller, shown at full size)'
+$lblFsr.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$lblFsr.SetBounds(770, 488, 296, 20)
+$form.Controls.Add($lblFsr)
+$cmbFsr = New-Object System.Windows.Forms.ComboBox
+$cmbFsr.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
+$FsrModes = @('0', '1', '2', '3', '4', '5')
+foreach ($m in @('Off', 'Native AA (full size, smooth edges)', 'Quality (1.5x)', 'Balanced (1.7x)', 'Performance (2x)', 'Ultra performance (3x)')) { [void]$cmbFsr.Items.Add($m) }
+$cmbFsr.SelectedIndex = 0
+$cmbFsr.SetBounds(770, 512, 296, 24)
+$form.Controls.Add($cmbFsr)
 $btnAllOff = New-Object System.Windows.Forms.Button
 $btnAllOff.Text = 'All effects off'
 $btnAllOff.SetBounds(770, 552, 145, 32)
@@ -435,6 +449,18 @@ $cmbSmooth.Add_SelectedIndexChanged({
     $lblSmooth.Text = $(if ([int]$State.Smooth -gt 0 -and -not $StartedSmooth) { 'On from the next start of the game.' } else { 'Changes at once, and is kept when you close this window.' })
     $State.StepStart = Get-Date
     Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): smooth motion $(if ($State.Smooth -eq '0') { 'off' } else { "$($State.Smooth) fps" }) (PS2_SMOOTH=$($State.Smooth))" -Encoding UTF8
+})
+$cmbFsr.Add_SelectedIndexChanged({
+    if ($State.Refreshing) { return }
+    $mode = $FsrModes[$cmbFsr.SelectedIndex]
+    $State.Forced['PS2_FSR'] = $mode
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    # in the saved copy too, which is put back when this window closes
+    $kept = @([System.IO.File]::ReadAllLines($Backup) | Where-Object { $_ -notmatch '^\s*PS2_FSR\s*=' }) + "PS2_FSR=$mode"
+    [System.IO.File]::WriteAllLines($Backup, [string[]]$kept, (New-Object System.Text.UTF8Encoding($false)))
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): FSR $($cmbFsr.SelectedItem) (PS2_FSR=$mode)" -Encoding UTF8
 })
 $clbEffects.Add_ItemCheck({
     param($sender, $e)

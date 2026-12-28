@@ -56,7 +56,8 @@ everything on.
 - Ray-traced headlight: the sub's light falls on walls and the seabed, and whatever stands in the way casts a shadow (off by
   default)
 - Ray-traced reflections: seen from below, the water's surface mirrors buildings in their true shape (off by default)
-- FSR 4, AMD's edge smoothing (off by default). Tried on an RX 9070 XT
+- FSR 4 upscaling (off by default). The 3D picture is drawn smaller, and AMD's FSR builds the full size from it, with smooth
+  edges. Text and gauges are still drawn at full size, so they stay sharp. Tried on an RX 9070 XT
 
 ## Performance
 
@@ -71,6 +72,7 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, ray-traced shadows, headlight and reflections, 3x, 4 and 2 rays | 159 to 160 |
 | Smooth motion 160, the same plus FSR 4, 3x | 159 to 160, but for one pause of the whole game of about a second |
 | Smooth motion 160, the same with 8 and 4 rays, 3x | 119 to 160, not steady |
+| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality), 5x | 111 to 160, not steady yet |
 | Smooth motion 80, everything ray-traced plus FSR 4, 5x | 79 to 80 |
 | Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
 | Smooth motion 60, everything ray-traced plus FSR 4, 8x | 55 to 60, about 30 seconds of play |
@@ -85,8 +87,8 @@ for button, to check changes.
 
 - **Frame by frame.** The shadows are drawn alone and each frame is compared with the one before, with the camera's own movement
   taken out. What is left is a shadow that jumped. Four recorded runs, about 41,000 frames, were checked this way, once with
-  the shadow map and once with ray tracing. That found three real faults, all fixed since. What remains is camera cuts, menus
-  and things moving past.
+  the shadow map and once with ray tracing. That found three real faults, all fixed since. A fifth, longer run (every second
+  of about 33,000 frames, ray tracing) showed none. What remains is camera cuts, menus and things moving past.
 - **Against exact maths.** The ray-traced shadows were compared with a slow, exact calculation on a test frame: 38 of 28,672
   pixels differed.
 - **On the real PC.** Speed is only ever quoted from the PC above.

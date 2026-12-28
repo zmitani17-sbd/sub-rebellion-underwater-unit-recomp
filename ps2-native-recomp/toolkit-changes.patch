@@ -1212,10 +1212,10 @@ index 0000000..cbeaddc
 +}
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..e017d9a
+index 0000000..8b07f71
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1469 @@
+@@ -0,0 +1,1477 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2056,7 +2056,7 @@ index 0000000..e017d9a
 +// ps_water: samp0 the depth (read whole pixels), samp1 a copy of the finished 3D picture (filtered). p0: A / 2^32, B / 2^32, px, py;
 +// p1: ndc = uv * (x, z) + (y, w); p2: absorption, murk, shimmer, lens (0 to 1 each); p3: the fog colour (packed), seconds, the camera's
 +// depth under the surface, the murk's distance; p4: the world's down in the camera's frame, the picture's height in PS2 pixels; p5: the
-+// depth texture's size, the ndc of the picture's farther side, the sub's lamps' strength (PS2_SUB_LIGHTS); p7.xyz: the distant blur's strength and where it starts and is full;
++// depth texture's size, the ndc of the picture's farther side, the sub's lamps' strength (PS2_SUB_LIGHTS); p7.xyz: the distant blur's strength and where it starts and is full; p7.w: the game's fog;
 +// p6.xyz: how much more red, green and blue the water takes out of light than
 +// blue is taken (per 1000 of the game's units; the sea of the place, scene.txt "water"). Replaces the picture (its alpha kept).
 +//   absorption  water takes red out of light first, then green: the farther light has come (from the thing to the eye, and down from the
@@ -2183,7 +2183,15 @@ index 0000000..e017d9a
 +			float3 a = c * keep;
 +			float lost = max(luma(c) - luma(a), 0.0);
 +			a += lerp(((float3)(1.0)), hue, 0.3) * (lost * 0.55);
-+			c = lerp(a, c, smoothstep(2500.0, 5000.0, dist));
++			// (p7.w: where that fog begins, whole part, and where it hides all, in 65536ths): only what is seen through the fog takes the
++			// tint, or far things the fog has made one with the open water would stand out from it in green
++			float gone = smoothstep(2500.0, 5000.0, dist);
++			if (p7.w >= 1.0)
++			{
++				float hid = 1.0 / max(frac(p7.w) * 65536.0, 1.0);
++				gone = 1.0 - clamp((1.0 / max(z, 1.0) - hid) / max(1.0 / floor(p7.w) - hid, 1.0e-7), 0.0, 1.0);
++			}
++			c = lerp(a, c, gone);
 +		}
 +		if (p2.y > 0.0)
 +			c = lerp(c, water, (1.0 - exp(-dist / p3.w)) * p2.y);
@@ -2687,10 +2695,10 @@ index 0000000..e017d9a
 +
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/temporalaa.hlsl b/pcsx2-gs/bin/resources/shaders/dx11/temporalaa.hlsl
 new file mode 100644
-index 0000000..2f6f1fa
+index 0000000..eca6160
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/temporalaa.hlsl
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,71 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2756,10 +2764,11 @@ index 0000000..2f6f1fa
 +}
 +
 +Texture2D<float4> done : register(t0);
++Texture2D<float4> before : register(t1); // the picture as it was drawn, for its alpha: the game blends by it later
 +
 +float4 ps_back(VS_OUT input) : SV_Target0
 +{
-+	return float4(saturate(done.Load(int3(input.pos.xy, 0)).rgb), 1.0);
++	return float4(saturate(done.Load(int3(input.pos.xy, 0)).rgb), before.Load(int3(input.tex * j.zw, 0)).a);
 +}
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl
 new file mode 100644
@@ -3120,10 +3129,10 @@ index 0000000..74ac9ca
 +#endif
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..2deb1c2
+index 0000000..d44a8b2
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1432 @@
+@@ -0,0 +1,1440 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -3962,7 +3971,7 @@ index 0000000..2deb1c2
 +// ps_water: samp0 the depth (read whole pixels), samp1 a copy of the finished 3D picture (filtered). p0: A / 2^32, B / 2^32, px, py;
 +// p1: ndc = uv * (x, z) + (y, w); p2: absorption, murk, shimmer, lens (0 to 1 each); p3: the fog colour (packed), seconds, the camera's
 +// depth under the surface, the murk's distance; p4: the world's down in the camera's frame, the picture's height in PS2 pixels; p5: the
-+// depth texture's size, the ndc of the picture's farther side, the sub's lamps' strength (PS2_SUB_LIGHTS); p7.xyz: the distant blur's strength and where it starts and is full;
++// depth texture's size, the ndc of the picture's farther side, the sub's lamps' strength (PS2_SUB_LIGHTS); p7.xyz: the distant blur's strength and where it starts and is full; p7.w: the game's fog;
 +// p6.xyz: how much more red, green and blue the water takes out of light than
 +// blue is taken (per 1000 of the game's units; the sea of the place, scene.txt "water"). Replaces the picture (its alpha kept).
 +//   absorption  water takes red out of light first, then green: the farther light has come (from the thing to the eye, and down from the
@@ -4086,7 +4095,15 @@ index 0000000..2deb1c2
 +			vec3 a = c * keep;
 +			float lost = max(luma(c) - luma(a), 0.0);
 +			a += mix(vec3(1.0), hue, 0.3) * (lost * 0.55);
-+			c = mix(a, c, smoothstep(2500.0, 5000.0, dist));
++			// (p7.w: where that fog begins, whole part, and where it hides all, in 65536ths): only what is seen through the fog takes the
++			// tint, or far things the fog has made one with the open water would stand out from it in green
++			float gone = smoothstep(2500.0, 5000.0, dist);
++			if (p7.w >= 1.0)
++			{
++				float hid = 1.0 / max(fract(p7.w) * 65536.0, 1.0);
++				gone = 1.0 - clamp((1.0 / max(z, 1.0) - hid) / max(1.0 / floor(p7.w) - hid, 1.0e-7), 0.0, 1.0);
++			}
++			c = mix(a, c, gone);
 +		}
 +		if (p2.y > 0.0)
 +			c = mix(c, water, (1.0 - exp(-dist / p3.w)) * p2.y);
@@ -4606,7 +4623,7 @@ index 5b31a59..dfb4584 100644
  
  	#define PRIM_REG_MASK 0x7FF
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
-index 9ef0233..7d33f92 100644
+index 9ef0233..bd3356c 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
 @@ -1495,6 +1495,54 @@ protected:
@@ -4653,11 +4670,11 @@ index 9ef0233..7d33f92 100644
 +	/// One lamp's light with its shadows (PS2_RAY_LIGHTS, the same file's light_at), added to target; picture: a copy of what is lit.
 +	virtual void DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]) {}
 +
-+	/// ps2-native-recomp (PS2_FSR): whether this backend can smooth the 3D picture over time (AMD's FSR at the picture's own size).
++	/// ps2-native-recomp (PS2_FSR): whether this backend can put the 3D picture together from the last ones (AMD's FSR), larger than it is drawn.
 +	virtual bool HasTemporalAA() { return false; }
-+	/// Does so on picture, in place (its alpha stays). params: GSRendererHW.cpp's 64 floats, as shaders/dx11/temporalaa.hlsl has them;
++	/// Does so from picture into result (a render target of any size from the picture's up; the picture's alpha goes along). params: GSRendererHW.cpp's 64 floats, as shaders/dx11/temporalaa.hlsl has them;
 +	/// reset: nothing of the pictures before holds any more; ms: the time since the last one. False when it did nothing.
-+	virtual bool DoTemporalAA(GSTexture* picture, GSTexture* depth, const float params[64], bool reset, float ms) { return false; }
++	virtual bool DoTemporalAA(GSTexture* picture, GSTexture* depth, GSTexture* result, const float params[64], bool reset, float ms) { return false; }
 +
 +protected:
 +
@@ -4810,10 +4827,10 @@ index b605ce2..270a117 100644
  	{
  		wil::com_ptr_nothrow<ID3D11DepthStencilState> dss;
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-index 908b077..1611add 100644
+index 908b077..195f4c7 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-@@ -2378,6 +2378,184 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
+@@ -2378,6 +2378,192 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
  	static_cast<GSTexture12*>(dTex)->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
  }
  
@@ -4962,23 +4979,31 @@ index 908b077..1611add 100644
 +	return m_fsr.Usable();
 +}
 +
-+bool GSDevice12::DoTemporalAA(GSTexture* picture, GSTexture* depth, const float params[64], bool reset, float ms)
++bool GSDevice12::DoTemporalAA(GSTexture* picture, GSTexture* depth, GSTexture* result, const float params[64], bool reset, float ms)
 +{
-+	if (!picture || !depth || picture->GetFormat() != GSTexture::Format::Color || picture->GetSize() != depth->GetSize() || !HasTemporalAA())
++	if (!picture || !depth || !result || picture->GetFormat() != GSTexture::Format::Color || result->GetFormat() != GSTexture::Format::Color ||
++		picture->GetSize() != depth->GetSize() || result->GetWidth() < picture->GetWidth() || result->GetHeight() < picture->GetHeight() || !HasTemporalAA())
 +		return false;
-+	GSTexture12* const rt = static_cast<GSTexture12*>(picture);
++	GSTexture12* const from = static_cast<GSTexture12*>(picture);
 +	GSTexture12* const ds = static_cast<GSTexture12*>(depth);
++	GSTexture12* const to = static_cast<GSTexture12*>(result);
 +	EndRenderPass();
-+	rt->TransitionToState(GSTexture12::ResourceState::ComputeShaderResource);
++	from->CommitClear();
++	ds->CommitClear();
++	from->TransitionToState(GSTexture12::ResourceState::ComputeShaderResource);
 +	ds->TransitionToState(GSTexture12::ResourceState::ComputeShaderResource);
++	from->SetUseFenceCounter(GetCurrentFenceValue());
++	ds->SetUseFenceCounter(GetCurrentFenceValue());
 +	ID3D12GraphicsCommandList* const list = GetCommandList().list4.get();
-+	const bool drawn = m_fsr.Draw(list, rt->GetResource(), ds->GetSRVDescriptor().cpu_handle, static_cast<uint32_t>(picture->GetWidth()),
-+		static_cast<uint32_t>(picture->GetHeight()), params, reset, ms, GetCurrentFenceValue(), GetCompletedFenceValue());
++	const bool drawn = m_fsr.Draw(list, from->GetResource(), from->GetSRVDescriptor().cpu_handle, ds->GetSRVDescriptor().cpu_handle,
++		static_cast<uint32_t>(picture->GetWidth()), static_cast<uint32_t>(picture->GetHeight()), static_cast<uint32_t>(result->GetWidth()),
++		static_cast<uint32_t>(result->GetHeight()), params, reset, ms, GetCurrentFenceValue(), GetCompletedFenceValue());
 +	if (drawn)
 +	{
-+		const GSVector4i rect = picture->GetRect();
-+		OMSetRenderTargets(picture, nullptr, nullptr, rect);
-+		BeginRenderPassForStretchRect(rt, rect, rect, false);
++		from->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
++		const GSVector4i rect = result->GetRect();
++		OMSetRenderTargets(result, nullptr, nullptr, rect);
++		BeginRenderPassForStretchRect(to, rect, rect, false);
 +		const D3D12_VIEWPORT viewport = {0.0f, 0.0f, static_cast<float>(rect.z), static_cast<float>(rect.w), 0.0f, 1.0f};
 +		const D3D12_RECT scissor = {0, 0, rect.z, rect.w};
 +		list->RSSetViewports(1, &viewport);
@@ -4998,7 +5023,7 @@ index 908b077..1611add 100644
  void GSDevice12::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4])
  {
  	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
-@@ -2585,7 +2763,7 @@ void GSDevice12::RenderImGui()
+@@ -2585,7 +2771,7 @@ void GSDevice12::RenderImGui()
  				m_utility_texture_cpu = handle;
  				m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -5007,7 +5032,7 @@ index 908b077..1611add 100644
  				{
  					Console.Warning("D3D12: Skipping ImGui draw because of no descriptors");
  					return;
-@@ -2805,6 +2983,12 @@ void GSDevice12::ClearSamplerCache()
+@@ -2805,6 +2991,12 @@ void GSDevice12::ClearSamplerCache()
  	m_dirty_flags |= DIRTY_FLAG_TFX_SAMPLERS;
  }
  
@@ -5020,7 +5045,7 @@ index 908b077..1611add 100644
  bool GSDevice12::GetTextureGroupDescriptors(
  	D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count)
  {
-@@ -2923,7 +3107,9 @@ bool GSDevice12::CreateRootSignatures()
+@@ -2923,7 +3115,9 @@ bool GSDevice12::CreateRootSignatures()
  	//////////////////////////////////////////////////////////////////////////
  	rsb.SetInputAssemblerFlag();
  	rsb.Add32BitConstants(0, CONVERT_PUSH_CONSTANTS_SIZE / sizeof(u32), D3D12_SHADER_VISIBILITY_ALL);
@@ -5031,7 +5056,7 @@ index 908b077..1611add 100644
  	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 0, NUM_UTILITY_SAMPLERS, D3D12_SHADER_VISIBILITY_PIXEL);
  	if (!(m_utility_root_signature = rsb.Create()))
  		return false;
-@@ -3268,6 +3454,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
+@@ -3268,6 +3462,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
  		D3D12::SetObjectName(m_shadeboost_pipeline.get(), "Shadeboost pipeline");
  	}
  
@@ -5074,7 +5099,7 @@ index 908b077..1611add 100644
  	return true;
  }
  
-@@ -3279,6 +3501,10 @@ void GSDevice12::DestroyResources()
+@@ -3279,6 +3509,10 @@ void GSDevice12::DestroyResources()
  		DestroyPendingResources(res);
  #endif
  
@@ -5085,7 +5110,7 @@ index 908b077..1611add 100644
  	m_convert_vs.reset();
  
  	m_cas_sharpen_pipeline.reset();
-@@ -3297,6 +3523,8 @@ void GSDevice12::DestroyResources()
+@@ -3297,6 +3531,8 @@ void GSDevice12::DestroyResources()
  	m_primid_image_setup_pipelines = {};
  	m_fxaa_pipeline.reset();
  	m_shadeboost_pipeline.reset();
@@ -5094,7 +5119,7 @@ index 908b077..1611add 100644
  	m_imgui_pipeline.reset();
  
  	for (const auto& it : m_samplers)
-@@ -3876,7 +4104,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
+@@ -3876,7 +4112,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
  		m_utility_texture_cpu = handle;
  		m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -5103,7 +5128,7 @@ index 908b077..1611add 100644
  		{
  			ExecuteCommandListAndRestartRenderPass(false, "Ran out of utility texture descriptors");
  			SetUtilityTexture(dtex, sampler);
-@@ -3981,7 +4209,7 @@ void GSDevice12::RenderTextureMipmap(
+@@ -3981,7 +4217,7 @@ void GSDevice12::RenderTextureMipmap(
  	m_device.get()->CreateShaderResourceView(texture->GetResource(), &srv_desc, srv_handle);
  
  	// We need to set the descriptors up manually, because we're not going through GSTexture.
@@ -5113,7 +5138,7 @@ index 908b077..1611add 100644
  	if (m_utility_sampler_cpu != m_linear_sampler_cpu)
  	{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
-index fb37e62..a89c826 100644
+index fb37e62..9dc1644 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
 @@ -8,6 +8,8 @@
@@ -5156,7 +5181,7 @@ index fb37e62..a89c826 100644
 +	void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) final;
 +	void DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]) final;
 +	bool HasTemporalAA() override;
-+	bool DoTemporalAA(GSTexture* picture, GSTexture* depth, const float params[64], bool reset, float ms) override;
++	bool DoTemporalAA(GSTexture* picture, GSTexture* depth, GSTexture* result, const float params[64], bool reset, float ms) override;
  	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
  
  	bool DoCAS(
@@ -5171,15 +5196,15 @@ index fb37e62..a89c826 100644
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12.h
 new file mode 100644
-index 0000000..becd9f2
+index 0000000..9e1cbe7
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12.h
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,418 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
-+// PS2_FSR on Direct3D 12: AMD's FSR at the picture's own size (native anti-aliasing) on the 3D picture, before the game draws its display
-+// over it. AMD's signed libraries (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll, from the FSR SDK) are loaded when
++// PS2_FSR on Direct3D 12: AMD's FSR on the 3D picture, before the game draws its display over it: from the size it was drawn at to that of the
++// screen's picture (or the same, for smooth edges alone). AMD's signed libraries (amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll, from the FSR SDK) are loaded when
 +// it is first asked for; which FSR runs is theirs to say: 4 where the card has it, else 3.1. Without them there is none, and the picture
 +// stays as it is. Needs only a device and a command list, so that it can be tried outside the game.
 +
@@ -5222,13 +5247,13 @@ index 0000000..becd9f2
 +		if (!m_create || !m_destroy || !m_query || !m_dispatch)
 +			return Say("AMD's library is not the one this was made for");
 +
-+		// everything: 56 constants, then a table with t0, u0 and u1
-+		D3D12_DESCRIPTOR_RANGE range[2] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 1}};
++		// everything: 56 constants, then a table with t0, u0, u1 and t1
++		D3D12_DESCRIPTOR_RANGE range[3] = {{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0}, {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 1}, {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 3}};
 +		D3D12_ROOT_PARAMETER p[2] = {};
 +		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
 +		p[0].Constants = {0, 0, kUsed};
 +		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-+		p[1].DescriptorTable = {2, range};
++		p[1].DescriptorTable = {3, range};
 +		const D3D12_ROOT_SIGNATURE_DESC desc = {2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
 +		ID3DBlob* blob = nullptr;
 +		ID3DBlob* errors = nullptr;
@@ -5256,8 +5281,7 @@ index 0000000..becd9f2
 +		back.BlendState.RenderTarget[0].DestBlend = back.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
 +		back.BlendState.RenderTarget[0].BlendOp = back.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
 +		back.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
-+		back.BlendState.RenderTarget[0].RenderTargetWriteMask = // the game's alpha stays: it blends by it later
-+			D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
++		back.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 +		back.SampleMask = UINT_MAX;
 +		back.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
 +		back.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -5278,18 +5302,21 @@ index 0000000..becd9f2
 +		return true;
 +	}
 +
-+	// The picture is read (as a shader resource for any shader) and its size must be the depth's; fence: this frame's number, done: the
-+	// last one the card has finished. True when Finish is to be called, with the picture as the render target
-+	bool Draw(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, D3D12_CPU_DESCRIPTOR_HANDLE depth, uint32_t width, uint32_t height,
-+		const float params[kParams], bool reset, float ms, uint64_t fence, uint64_t done)
++	// The picture is read (by a compute shader) and its size, width x height, must be the depth's; wide x high: the result's. fence: this
++	// frame's number, done: the last one the card has finished. True when Finish is to be called, with the result as the render target and
++	// the picture to be read by a pixel shader
++	bool Draw(ID3D12GraphicsCommandList* list, ID3D12Resource* picture, D3D12_CPU_DESCRIPTOR_HANDLE picture_view, D3D12_CPU_DESCRIPTOR_HANDLE depth,
++		uint32_t width, uint32_t height, uint32_t wide, uint32_t high, const float params[kParams], bool reset, float ms, uint64_t fence, uint64_t done)
 +	{
 +		m_fence = fence;
 +		LetGo(done);
-+		if (m_failed || (m_width != width || m_height != height) && !Resize(width, height))
++		m_picture_view = picture_view;
++		if (m_failed || (m_width != width || m_height != height || m_wide != wide || m_high != high) && !Resize(width, height, wide, high))
 +			return false;
 +		m_set = (m_set + 1) % kSets;
 +		D3D12_CPU_DESCRIPTOR_HANDLE cpu = At<D3D12_CPU_DESCRIPTOR_HANDLE>(m_set * kPerSet);
 +		m_device->CopyDescriptorsSimple(1, cpu, depth, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
++		m_device->CopyDescriptorsSimple(1, At<D3D12_CPU_DESCRIPTOR_HANDLE>(m_set * kPerSet + 3), picture_view, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); // not read here
 +		View(m_motion, DXGI_FORMAT_R16G16_FLOAT, 1);
 +		View(m_depth, DXGI_FORMAT_R32_FLOAT, 2);
 +
@@ -5309,10 +5336,12 @@ index 0000000..becd9f2
 +		d.depth = Resource(m_depth, FFX_API_SURFACE_FORMAT_R32_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 +		d.motionVectors = Resource(m_motion, FFX_API_SURFACE_FORMAT_R16G16_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 +		d.output = Resource(m_output, FFX_API_SURFACE_FORMAT_R16G16B16A16_FLOAT, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
++		d.output.description.width = m_wide;
++		d.output.description.height = m_high;
 +		d.jitterOffset = {params[52] * width, params[53] * height};
 +		d.motionVectorScale = {1.0f, 1.0f};
 +		d.renderSize = {width, height};
-+		d.upscaleSize = {width, height};
++		d.upscaleSize = {wide, high};
 +		d.enableSharpening = params[56] > 0.0f;
 +		d.sharpness = params[56];
 +		d.frameTimeDelta = ms;
@@ -5338,15 +5367,16 @@ index 0000000..becd9f2
 +	// what came of it into the render target that is set (its viewport and scissor too)
 +	void Finish(ID3D12GraphicsCommandList* list, const float params[kParams])
 +	{
-+		const uint32_t at = m_set * kPerSet + 3;
++		const uint32_t at = m_set * kPerSet + 4;
 +		D3D12_SHADER_RESOURCE_VIEW_DESC view = {};
 +		view.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
 +		view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 +		view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 +		view.Texture2D.MipLevels = 1;
 +		m_device->CreateShaderResourceView(m_output, &view, At<D3D12_CPU_DESCRIPTOR_HANDLE>(at));
-+		View(m_motion, DXGI_FORMAT_R16G16_FLOAT, 4); // the table's other two, not read
-+		View(m_depth, DXGI_FORMAT_R32_FLOAT, 5);
++		View(m_motion, DXGI_FORMAT_R16G16_FLOAT, 5); // the table's next two, not read
++		View(m_depth, DXGI_FORMAT_R32_FLOAT, 6);
++		m_device->CopyDescriptorsSimple(1, At<D3D12_CPU_DESCRIPTOR_HANDLE>(at + 3), m_picture_view, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 +		list->SetDescriptorHeaps(1, &m_heap);
 +		list->SetGraphicsRootSignature(m_root);
 +		list->SetPipelineState(m_back_pipeline);
@@ -5379,12 +5409,12 @@ index 0000000..becd9f2
 +		if (m_library)
 +			FreeLibrary(m_library);
 +		m_library = nullptr;
-+		m_width = m_height = 0;
++		m_width = m_height = m_wide = m_high = 0;
 +		m_failed = false;
 +	}
 +
 +private:
-+	static constexpr uint32_t kSets = 16, kPerSet = 6, kUsed = 56;
++	static constexpr uint32_t kSets = 16, kPerSet = 8, kUsed = 56;
 +
 +	struct Old // one of an earlier size, which the card may still be using
 +	{
@@ -5484,12 +5514,12 @@ index 0000000..becd9f2
 +		return one;
 +	}
 +
-+	ID3D12Resource* Texture(DXGI_FORMAT format, D3D12_RESOURCE_STATES state)
++	ID3D12Resource* Texture(DXGI_FORMAT format, D3D12_RESOURCE_STATES state, uint32_t width, uint32_t height)
 +	{
 +		D3D12_RESOURCE_DESC d = {};
 +		d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-+		d.Width = m_width;
-+		d.Height = m_height;
++		d.Width = width;
++		d.Height = height;
 +		d.DepthOrArraySize = d.MipLevels = 1;
 +		d.Format = format;
 +		d.SampleDesc.Count = 1;
@@ -5525,16 +5555,18 @@ index 0000000..becd9f2
 +			std::fprintf(stderr, "[fsr] %s: %ls\n", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", text);
 +	}
 +
-+	bool Resize(uint32_t width, uint32_t height)
++	bool Resize(uint32_t width, uint32_t height, uint32_t wide, uint32_t high)
 +	{
 +		if (m_context || m_motion)
 +			m_old.push_back({m_context, {m_motion, m_depth, m_output}, m_fence});
 +		m_context = nullptr;
 +		m_width = width;
 +		m_height = height;
-+		m_motion = Texture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-+		m_depth = Texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-+		m_output = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
++		m_wide = wide;
++		m_high = high;
++		m_motion = Texture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, width, height);
++		m_depth = Texture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, width, height);
++		m_output = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, wide, high);
 +		// ffx_api_dx12.h's ffxCreateBackendDX12Desc
 +		struct
 +		{
@@ -5546,14 +5578,14 @@ index 0000000..becd9f2
 +		desc.header.pNext = &backend.header;
 +		desc.flags = FFX_UPSCALE_ENABLE_DEPTH_INVERTED | FFX_UPSCALE_ENABLE_DEPTH_INFINITE | FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
 +		desc.maxRenderSize = {width, height};
-+		desc.maxUpscaleSize = {width, height};
++		desc.maxUpscaleSize = {wide, high};
 +		desc.fpMessage = Message;
 +		ffxReturnCode_t code = FFX_API_RETURN_ERROR_MEMORY;
 +		if (m_motion && m_depth && m_output)
 +			code = m_create(&m_context, &desc.header, nullptr);
 +		if (code != FFX_API_RETURN_OK)
 +		{
-+			std::fprintf(stderr, "[fsr] off: it did not start at %ux%u (error %u)\n", width, height, code);
++			std::fprintf(stderr, "[fsr] off: it did not start from %ux%u to %ux%u (error %u)\n", width, height, wide, high, code);
 +			m_context = nullptr;
 +			m_failed = true;
 +			return false;
@@ -5561,7 +5593,7 @@ index 0000000..becd9f2
 +		ffxQueryGetProviderVersion version = {};
 +		version.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
 +		m_query(&m_context, &version.header);
-+		std::fprintf(stderr, "[fsr] FSR %s at %ux%u\n", version.versionName ? version.versionName : "(unknown)", width, height);
++		std::fprintf(stderr, "[fsr] FSR %s from %ux%u to %ux%u\n", version.versionName ? version.versionName : "(unknown)", width, height, wide, high);
 +		m_new = true;
 +		return true;
 +	}
@@ -5581,16 +5613,17 @@ index 0000000..becd9f2
 +	ID3D12Resource* m_depth = nullptr;
 +	ID3D12Resource* m_output = nullptr;
 +	std::vector<Old> m_old;
-+	uint32_t m_width = 0, m_height = 0, m_set = 0, m_step = 0;
++	D3D12_CPU_DESCRIPTOR_HANDLE m_picture_view = {};
++	uint32_t m_width = 0, m_height = 0, m_wide = 0, m_high = 0, m_set = 0, m_step = 0;
 +	uint64_t m_fence = 0;
 +	bool m_new = true, m_failed = false;
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12Shaders.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12Shaders.h
 new file mode 100644
-index 0000000..ce2f444
+index 0000000..2eabd6f
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12Shaders.h
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,416 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +// Made by scripts/fsr_dxil.sh from bin/resources/shaders/dx11/temporalaa.hlsl; not to be edited.
@@ -5864,59 +5897,125 @@ index 0000000..ce2f444
 +	24,36,0,8,130,1,18,6,18,24,124,216,49,98,144,0,32,8,6,72,24,72,96,240,101,5,2,0,0,0,0,0,
 +};
 +static constexpr unsigned char s_fsr_ps[] = {
-+	68,88,66,67,37,2,126,33,192,88,3,80,168,172,213,81,232,64,195,153,1,0,0,0,236,14,0,0,7,0,0,0,
-+	60,0,0,0,76,0,0,0,180,0,0,0,240,0,0,0,196,1,0,0,36,8,0,0,64,8,0,0,83,70,73,48,
++	68,88,66,67,192,64,234,16,204,248,201,95,254,41,42,172,5,168,14,179,1,0,0,0,176,17,0,0,7,0,0,0,
++	60,0,0,0,76,0,0,0,180,0,0,0,240,0,0,0,244,1,0,0,12,10,0,0,40,10,0,0,83,70,73,48,
 +	8,0,0,0,0,0,0,0,0,0,0,0,73,83,71,49,96,0,0,0,2,0,0,0,8,0,0,0,0,0,0,0,
 +	72,0,0,0,0,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,15,3,0,0,0,0,0,0,0,0,0,0,
-+	84,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,83,86,95,80,
++	84,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,3,3,0,0,0,0,0,0,83,86,95,80,
 +	111,115,105,116,105,111,110,0,84,69,88,67,79,79,82,68,0,0,0,0,79,83,71,49,52,0,0,0,1,0,0,0,
 +	8,0,0,0,0,0,0,0,40,0,0,0,0,0,0,0,64,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,
-+	0,0,0,0,83,86,95,84,97,114,103,101,116,0,0,0,80,83,86,48,204,0,0,0,52,0,0,0,0,0,0,0,
++	0,0,0,0,83,86,95,84,97,114,103,101,116,0,0,0,80,83,86,48,252,0,0,0,52,0,0,0,0,0,0,0,
 +	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,0,0,0,0,2,1,0,2,1,0,0,0,
-+	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,1,0,0,0,24,0,0,0,3,0,0,0,0,0,0,0,
-+	0,0,0,0,0,0,0,0,2,0,0,0,0,0,0,0,20,0,0,0,0,84,69,88,67,79,79,82,68,0,112,115,
-+	95,98,97,99,107,0,0,0,1,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,0,0,0,0,1,0,68,3,
-+	3,4,0,0,1,0,0,0,0,0,0,0,1,1,66,0,3,2,0,0,0,0,0,0,0,0,0,0,1,0,68,16,
-+	3,0,0,0,7,0,0,0,7,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-+	0,0,0,0,83,84,65,84,88,6,0,0,96,0,0,0,150,1,0,0,68,88,73,76,0,1,0,0,16,0,0,0,
-+	64,6,0,0,66,67,192,222,33,12,0,0,141,1,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,
-+	65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,30,4,139,98,128,20,69,2,66,146,11,66,164,16,50,20,
-+	56,8,24,75,10,50,82,136,72,144,20,32,67,70,136,165,0,25,50,66,228,72,14,144,145,34,196,80,65,81,129,140,
-+	225,131,229,138,4,41,70,6,81,24,0,0,8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,
-+	255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,
-+	0,0,0,0,137,32,0,0,63,0,0,0,50,34,72,9,32,100,133,4,147,34,164,132,4,147,34,227,132,161,144,20,
-+	18,76,138,140,11,132,164,76,16,104,35,0,37,0,20,102,0,230,8,192,96,142,0,41,198,32,132,20,66,166,24,128,
-+	16,82,6,161,50,12,50,72,221,52,92,254,132,61,132,228,175,132,180,18,147,95,220,54,42,198,24,131,80,185,103,184,
-+	252,9,123,8,201,15,129,102,88,8,20,180,162,48,226,8,33,132,16,66,111,142,32,40,134,35,133,144,72,114,32,96,
-+	24,129,24,102,106,131,113,96,135,112,152,135,121,112,3,90,40,7,124,160,135,122,144,135,114,144,3,82,224,3,123,40,
-+	135,113,160,135,119,144,7,62,48,7,118,120,135,112,160,7,54,0,3,58,240,3,48,240,3,61,208,131,118,72,7,120,
-+	152,135,95,160,135,124,128,135,114,64,1,153,73,12,198,129,29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,30,
-+	202,65,14,72,129,15,236,161,28,198,129,30,222,65,30,248,192,28,216,225,29,194,129,30,216,0,12,232,192,15,192,192,
-+	15,144,80,45,221,68,32,0,19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,
-+	122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,
-+	7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,
-+	208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,
-+	109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,67,158,0,8,0,0,0,0,0,0,0,0,0,134,
-+	60,6,16,0,1,0,0,0,0,0,0,0,12,121,16,32,0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,
-+	0,0,0,0,0,0,48,228,121,128,0,24,0,0,0,0,0,0,0,96,200,35,1,1,48,0,0,0,0,0,0,0,
-+	64,22,8,0,14,0,0,0,50,30,152,20,25,17,76,144,140,9,38,71,198,4,67,34,37,48,2,80,12,69,80,18,
-+	101,80,30,165,80,34,133,64,165,36,202,160,16,70,0,138,160,64,8,207,0,80,30,11,49,136,227,0,0,0,0,0,
-+	121,24,0,0,119,0,0,0,26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,
-+	193,113,129,113,161,201,169,129,1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,194,152,32,16,199,6,97,
-+	32,54,8,4,65,1,110,110,130,64,32,27,134,3,33,38,8,152,69,130,236,205,173,108,130,64,36,19,4,66,217,32,
-+	16,205,134,132,80,22,130,24,24,194,217,16,60,27,8,8,0,128,9,130,0,108,0,54,12,196,52,109,8,168,13,195,
-+	32,85,19,132,236,218,16,92,60,224,230,190,196,194,198,214,184,76,89,125,65,189,205,165,209,165,189,185,77,16,10,104,
-+	130,80,68,27,2,98,130,80,72,19,132,98,154,32,16,203,6,1,12,192,96,195,66,104,27,215,121,131,71,124,97,64,
-+	132,170,8,107,232,233,73,138,104,130,80,80,27,150,97,12,182,175,35,131,129,12,134,15,216,32,136,65,25,48,153,178,
-+	250,162,10,147,59,43,163,155,32,20,213,4,129,96,54,8,96,144,6,27,22,226,12,54,52,232,190,193,35,62,53,216,
-+	16,172,193,134,193,12,216,0,216,80,72,89,27,68,0,13,51,182,183,48,186,185,9,2,209,176,72,115,155,163,155,155,
-+	32,16,14,141,185,180,179,47,54,50,26,115,105,103,95,115,116,19,4,226,33,66,87,134,247,197,246,22,70,182,65,121,
-+	3,56,136,3,57,152,3,134,14,234,192,14,134,42,108,108,118,109,46,105,100,101,110,116,83,130,160,10,25,158,139,93,
-+	153,220,92,218,155,219,148,128,104,66,134,231,98,23,198,102,87,38,55,37,40,234,144,225,185,204,161,133,145,149,201,53,
-+	189,145,149,177,77,9,144,50,100,120,46,114,101,115,111,117,114,99,101,115,83,2,168,18,25,158,11,93,30,92,89,144,
-+	155,219,27,93,24,93,218,155,219,220,148,160,170,67,134,231,98,151,86,118,151,68,54,69,23,70,87,54,37,184,234,144,
-+	225,185,148,185,209,201,229,65,189,165,185,209,205,77,9,218,160,11,25,158,203,216,91,157,27,93,153,220,220,148,192,14,
-+	0,0,0,0,121,24,0,0,76,0,0,0,51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,
++	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,3,0,0,0,24,0,0,0,2,0,0,0,0,0,0,0,
++	0,0,0,0,0,0,0,0,13,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
++	2,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0,
++	20,0,0,0,0,84,69,88,67,79,79,82,68,0,112,115,95,98,97,99,107,0,0,0,1,0,0,0,0,0,0,0,
++	16,0,0,0,0,0,0,0,0,0,0,0,1,0,68,3,3,4,0,0,1,0,0,0,0,0,0,0,1,1,66,0,
++	3,2,0,0,0,0,0,0,0,0,0,0,1,0,68,16,3,0,0,0,7,0,0,0,7,0,0,0,0,0,0,0,
++	0,0,0,0,8,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,83,84,65,84,16,8,0,0,96,0,0,0,
++	4,2,0,0,68,88,73,76,0,1,0,0,16,0,0,0,248,7,0,0,66,67,192,222,33,12,0,0,251,1,0,0,
++	11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,
++	30,4,139,98,128,20,69,2,66,146,11,66,164,16,50,20,56,8,24,75,10,50,82,136,72,144,20,32,67,70,136,165,
++	0,25,50,66,228,72,14,144,145,34,196,80,65,81,129,140,225,131,229,138,4,41,70,6,81,24,0,0,8,0,0,0,
++	27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,
++	73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,73,0,0,0,50,34,72,9,
++	32,100,133,4,147,34,164,132,4,147,34,227,132,161,144,20,18,76,138,140,11,132,164,76,16,124,35,0,37,0,20,102,
++	0,230,8,192,96,142,0,41,198,32,132,20,66,166,24,128,16,82,6,161,50,12,50,72,221,52,92,254,132,61,132,228,
++	175,132,180,18,147,95,220,54,42,198,24,131,80,185,103,184,252,9,123,8,201,15,129,102,88,8,20,180,162,48,226,8,
++	33,132,16,66,239,168,225,242,39,236,33,36,159,219,168,98,37,38,191,184,109,68,140,49,70,33,34,113,132,228,28,65,
++	80,12,71,10,33,148,234,64,192,48,2,49,204,212,6,227,192,14,225,48,15,243,224,6,180,80,14,248,64,15,245,32,
++	15,229,32,7,164,192,7,246,80,14,227,64,15,239,32,15,124,96,14,236,240,14,225,64,15,108,0,6,116,224,7,96,
++	224,7,122,160,7,237,144,14,240,48,15,191,64,15,249,0,15,229,128,2,50,147,24,140,3,59,132,195,60,204,131,27,
++	208,66,57,224,3,61,212,131,60,148,131,28,144,2,31,216,67,57,140,3,61,188,131,60,240,129,57,176,195,59,132,3,
++	61,176,1,24,208,129,31,128,129,31,32,1,103,210,55,8,1,141,28,140,49,198,24,99,140,49,198,152,120,34,16,0,
++	19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,
++	7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,
++	48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,
++	115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,
++	7,122,48,7,114,160,7,118,64,7,67,158,0,8,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,
++	0,0,0,0,12,121,16,32,0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,
++	121,128,0,24,0,0,0,0,0,0,0,96,200,35,1,1,48,0,0,0,0,0,0,0,192,144,167,2,2,96,0,0,
++	0,0,0,0,0,128,44,16,25,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,198,4,67,34,37,48,2,80,
++	12,69,80,18,5,60,80,6,229,80,26,133,80,32,5,84,96,5,24,80,160,1,5,28,80,224,1,5,40,80,160,2,
++	5,44,80,224,2,5,56,80,160,3,229,81,60,84,74,162,12,10,97,4,160,8,10,132,104,13,208,158,1,32,62,3,
++	64,125,6,128,252,88,136,65,28,7,0,32,8,0,0,0,121,24,0,0,199,0,0,0,26,3,76,144,70,2,19,196,
++	49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,1,65,17,139,129,177,9,203,
++	177,137,33,75,217,16,4,19,4,226,152,32,16,200,6,97,32,54,8,4,65,1,110,110,130,64,36,27,134,3,33,38,
++	8,219,25,144,32,123,115,43,155,32,16,202,4,129,88,54,8,68,179,33,33,148,133,32,6,134,112,104,136,149,153,189,
++	201,149,109,72,6,5,34,134,129,33,156,13,194,19,77,16,186,52,224,48,38,6,51,65,32,152,13,8,49,81,4,49,
++	84,192,134,192,218,64,72,192,5,76,16,56,52,160,0,7,51,65,32,154,9,2,225,76,16,136,103,130,64,64,27,16,
++	68,219,8,174,233,60,10,112,49,19,4,34,218,128,32,96,176,133,1,215,116,30,133,57,152,9,2,33,109,64,144,49,
++	216,200,128,107,58,143,194,92,204,4,129,152,54,32,136,25,108,103,192,53,157,71,97,78,102,130,64,80,27,16,36,13,
++	54,53,224,154,206,163,208,6,51,65,32,170,13,8,194,6,91,27,112,77,231,81,104,139,153,32,16,214,6,4,121,131,
++	13,14,184,166,243,40,180,201,76,16,136,107,3,130,200,193,54,7,92,211,121,20,216,96,38,8,4,182,1,65,234,96,
++	179,3,174,233,60,10,108,49,19,4,34,219,128,32,120,176,229,1,215,116,30,5,54,153,9,2,161,109,64,144,61,216,
++	248,128,107,58,143,2,219,219,4,129,216,54,32,136,31,108,127,192,53,157,71,1,45,109,130,64,112,27,16,36,20,54,
++	81,224,154,206,99,160,54,65,32,186,9,2,101,6,27,20,132,20,182,82,224,154,198,20,58,111,195,83,125,98,80,6,
++	104,176,6,110,16,7,116,112,7,122,208,7,160,48,10,167,176,97,32,50,84,152,32,8,192,6,96,195,64,172,194,42,
++	108,8,88,97,195,48,168,66,43,76,16,60,53,216,16,188,2,15,184,185,47,177,176,177,53,46,83,86,95,80,111,115,
++	105,116,105,111,110,19,132,2,12,38,8,69,24,108,8,136,9,66,33,6,19,132,98,12,54,8,219,182,97,33,100,97,
++	22,104,161,22,108,97,176,5,226,22,112,129,8,85,17,214,208,211,147,20,209,4,161,32,131,13,203,160,11,179,112,11,
++	181,176,11,195,46,12,183,128,11,27,132,92,224,5,38,83,86,95,84,97,114,103,101,116,19,132,162,12,38,8,132,183,
++	65,216,192,97,195,66,248,194,44,252,66,45,220,194,96,11,196,45,132,195,134,64,28,54,12,189,48,14,192,134,66,21,
++	98,129,28,48,128,134,25,219,91,24,221,28,139,52,183,57,186,185,9,2,241,209,152,75,59,251,98,35,163,49,151,118,
++	246,53,71,71,132,174,12,239,139,237,45,140,108,131,98,14,205,57,160,67,58,120,234,224,173,3,83,133,141,205,174,205,
++	37,141,172,204,141,110,74,16,84,33,195,115,177,43,147,155,75,123,115,155,18,16,77,200,240,92,236,194,216,236,202,228,
++	166,4,69,29,50,60,151,57,180,48,178,50,185,166,55,178,50,182,41,1,82,134,12,207,69,174,108,238,173,78,110,172,
++	108,110,74,112,85,34,195,115,161,203,131,43,11,114,115,123,163,11,163,75,123,115,155,155,34,160,66,43,212,33,195,115,
++	177,75,43,187,75,34,155,162,11,163,43,155,18,188,66,29,50,60,151,50,55,58,185,60,168,183,52,55,186,185,41,1,
++	57,116,33,195,115,25,123,171,115,163,43,147,155,155,18,172,3,0,0,0,121,24,0,0,76,0,0,0,51,8,128,28,
++	196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,
++	51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,
++	116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,
++	48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,30,102,48,137,59,188,131,59,208,67,57,180,
++	3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,114,104,7,55,128,135,112,144,135,112,96,7,
++	118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,135,121,152,129,44,238,240,14,238,224,14,245,
++	192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,
++	67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,
++	176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,
++	192,14,225,144,15,239,80,15,244,0,0,0,113,32,0,0,29,0,0,0,86,176,13,151,239,60,190,16,80,69,65,68,
++	165,3,12,37,97,0,2,230,23,183,109,6,210,112,249,206,227,11,17,1,76,68,8,52,195,66,88,192,52,92,190,243,
++	248,139,3,12,98,243,80,147,95,220,182,9,84,195,229,59,143,47,77,78,68,160,212,244,80,147,95,220,182,17,84,195,
++	229,59,143,63,17,215,68,69,68,233,0,131,95,220,182,13,60,195,229,59,143,79,53,64,132,249,197,109,27,192,241,72,
++	127,0,8,10,0,0,0,0,0,0,0,0,72,65,83,72,20,0,0,0,0,0,0,0,31,206,105,171,103,91,213,84,
++	11,24,205,174,248,127,181,6,68,88,73,76,128,7,0,0,96,0,0,0,224,1,0,0,68,88,73,76,0,1,0,0,
++	16,0,0,0,104,7,0,0,66,67,192,222,33,12,0,0,215,1,0,0,11,130,32,0,2,0,0,0,19,0,0,0,
++	7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,30,4,139,98,128,20,69,2,66,146,11,66,
++	164,16,50,20,56,8,24,75,10,50,82,136,72,144,20,32,67,70,136,165,0,25,50,66,228,72,14,144,145,34,196,80,
++	65,81,129,140,225,131,229,138,4,41,70,6,81,24,0,0,8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,
++	132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,
++	32,76,8,6,0,0,0,0,137,32,0,0,73,0,0,0,50,34,72,9,32,100,133,4,147,34,164,132,4,147,34,227,
++	132,161,144,20,18,76,138,140,11,132,164,76,16,124,35,0,37,0,20,102,0,230,8,192,96,142,0,41,198,32,132,20,
++	66,166,24,128,16,82,6,161,50,12,50,72,221,52,92,254,132,61,132,228,175,132,180,18,147,95,220,54,42,198,24,131,
++	80,185,103,184,252,9,123,8,201,15,129,102,88,8,20,180,162,48,226,8,33,132,16,66,239,168,225,242,39,236,33,36,
++	159,219,168,98,37,38,191,184,109,68,140,49,70,33,34,113,132,228,28,65,80,12,71,10,33,148,234,64,192,48,2,49,
++	204,212,6,227,192,14,225,48,15,243,224,6,180,80,14,248,64,15,245,32,15,229,32,7,164,192,7,246,80,14,227,64,
++	15,239,32,15,124,96,14,236,240,14,225,64,15,108,0,6,116,224,7,96,224,7,122,160,7,237,144,14,240,48,15,191,
++	64,15,249,0,15,229,128,2,50,147,24,140,3,59,132,195,60,204,131,27,208,66,57,224,3,61,212,131,60,148,131,28,
++	144,2,31,216,67,57,140,3,61,188,131,60,240,129,57,176,195,59,132,3,61,176,1,24,208,129,31,128,129,31,32,1,
++	103,210,55,8,1,141,28,140,49,198,24,99,140,49,198,152,120,34,16,0,19,20,114,192,135,116,96,135,54,104,135,121,
++	104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,
++	7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,
++	32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,
++	114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,67,158,
++	0,0,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,0,0,0,0,12,121,16,32,0,4,0,0,
++	0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,121,128,0,24,0,0,0,0,0,0,0,96,
++	200,35,1,1,48,0,0,0,0,0,0,0,192,144,167,2,2,96,0,0,0,0,0,0,0,128,44,16,14,0,0,0,
++	50,30,152,20,25,17,76,144,140,9,38,71,198,4,67,34,37,48,2,80,18,197,80,4,5,60,80,6,229,65,165,36,
++	202,160,16,70,0,138,160,64,104,207,0,80,159,1,32,63,22,98,16,199,1,0,8,2,121,24,0,0,97,0,0,0,
++	26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,
++	1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,226,152,32,16,200,6,97,32,38,8,68,178,65,24,12,
++	10,112,115,19,4,66,217,48,32,9,49,65,216,42,2,19,4,98,217,32,16,198,134,132,88,24,130,24,26,194,217,144,
++	12,11,67,12,67,67,56,27,132,7,154,32,116,214,4,129,96,54,32,132,196,16,196,48,1,27,2,106,3,17,1,21,
++	48,65,240,174,13,193,53,65,16,0,30,112,115,95,98,97,99,107,92,166,172,190,160,222,230,210,232,210,222,220,38,8,
++	197,51,65,40,160,13,1,49,65,40,162,9,66,33,77,16,136,102,131,16,6,97,176,97,33,54,174,243,190,225,35,192,
++	64,12,136,80,21,97,13,61,61,73,17,77,16,138,105,195,50,144,1,7,6,94,25,12,101,48,128,129,24,108,16,198,
++	192,12,152,76,89,125,81,133,201,157,149,209,77,16,10,106,130,64,56,27,132,48,80,131,13,11,129,6,92,26,120,96,
++	48,124,4,24,172,193,134,128,13,54,12,103,208,6,192,134,34,211,220,192,2,170,176,177,217,181,185,164,145,149,185,209,
++	77,9,130,42,100,120,46,118,101,114,115,105,111,110,83,2,162,9,25,158,139,93,24,155,93,153,220,148,192,168,67,134,
++	231,50,135,22,70,86,38,215,244,70,86,198,54,37,72,202,144,225,185,200,149,205,189,213,201,141,149,205,77,9,170,58,
++	100,120,46,118,105,101,119,73,100,83,116,97,116,101,83,130,171,14,25,158,75,153,27,157,92,30,212,91,154,27,221,220,
++	148,192,13,0,121,24,0,0,76,0,0,0,51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,
 +	121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,
 +	56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,
 +	120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,
@@ -5926,64 +6025,20 @@ index 0000000..ce2f444
 +	161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,
 +	56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,
 +	209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,15,239,80,15,244,0,0,0,113,32,0,0,
-+	23,0,0,0,86,32,13,151,239,60,190,16,17,192,68,132,64,51,44,132,5,76,195,229,59,143,191,56,192,32,54,15,
-+	53,249,197,109,155,64,53,92,190,243,248,210,228,68,4,74,77,15,53,249,197,109,27,65,53,92,190,243,248,19,113,77,
-+	84,68,148,14,48,248,197,109,219,192,51,92,190,243,248,84,3,68,152,95,220,182,1,28,143,244,7,128,160,0,0,0,
-+	0,0,0,0,72,65,83,72,20,0,0,0,0,0,0,0,215,47,204,205,202,113,53,60,146,30,221,197,200,78,198,230,
-+	68,88,73,76,164,6,0,0,96,0,0,0,169,1,0,0,68,88,73,76,0,1,0,0,16,0,0,0,140,6,0,0,
-+	66,67,192,222,33,12,0,0,160,1,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,
-+	6,16,50,57,146,1,132,12,37,5,8,25,30,4,139,98,128,20,69,2,66,146,11,66,164,16,50,20,56,8,24,75,
-+	10,50,82,136,72,144,20,32,67,70,136,165,0,25,50,66,228,72,14,144,145,34,196,80,65,81,129,140,225,131,229,138,
-+	4,41,70,6,81,24,0,0,8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,
-+	109,48,134,255,255,255,255,31,0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,
-+	137,32,0,0,63,0,0,0,50,34,72,9,32,100,133,4,147,34,164,132,4,147,34,227,132,161,144,20,18,76,138,140,
-+	11,132,164,76,16,104,35,0,37,0,20,102,0,230,8,192,96,142,0,41,198,32,132,20,66,166,24,128,16,82,6,161,
-+	50,12,50,72,221,52,92,254,132,61,132,228,175,132,180,18,147,95,220,54,42,198,24,131,80,185,103,184,252,9,123,8,
-+	201,15,129,102,88,8,20,180,162,48,226,8,33,132,16,66,111,142,32,40,134,35,133,144,72,114,32,96,24,129,24,102,
-+	106,131,113,96,135,112,152,135,121,112,3,90,40,7,124,160,135,122,144,135,114,144,3,82,224,3,123,40,135,113,160,135,
-+	119,144,7,62,48,7,118,120,135,112,160,7,54,0,3,58,240,3,48,240,3,61,208,131,118,72,7,120,152,135,95,160,
-+	135,124,128,135,114,64,1,153,73,12,198,129,29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,30,202,65,14,72,
-+	129,15,236,161,28,198,129,30,222,65,30,248,192,28,216,225,29,194,129,30,216,0,12,232,192,15,192,192,15,144,80,45,
-+	221,68,32,0,19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,
-+	0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,
-+	113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,
-+	7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,
-+	160,7,113,96,7,122,48,7,114,160,7,118,64,7,67,158,0,0,0,0,0,0,0,0,0,0,0,134,60,6,16,0,
-+	1,0,0,0,0,0,0,0,12,121,16,32,0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,
-+	0,0,48,228,121,128,0,24,0,0,0,0,0,0,0,96,200,35,1,1,48,0,0,0,0,0,0,0,64,22,8,0,
-+	13,0,0,0,50,30,152,20,25,17,76,144,140,9,38,71,198,4,67,34,37,48,2,80,18,197,80,4,101,80,30,84,
-+	74,162,12,10,97,4,160,8,10,132,240,12,0,229,177,16,131,56,14,0,0,0,0,0,121,24,0,0,88,0,0,0,
-+	26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,
-+	1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,194,152,32,16,199,6,97,32,38,8,4,178,65,24,12,
-+	10,112,115,19,4,34,217,48,32,9,49,65,192,38,2,19,4,66,217,32,16,198,134,132,88,24,130,24,26,194,217,16,
-+	60,27,8,8,0,128,9,66,70,109,8,164,9,130,0,240,128,155,251,18,11,27,91,227,50,101,245,5,245,54,151,70,
-+	151,246,230,54,65,40,154,9,66,225,108,8,136,9,66,241,76,16,10,104,130,64,44,27,4,142,219,176,16,214,133,101,
-+	218,160,17,91,71,132,170,8,107,232,233,73,138,104,130,80,68,27,150,225,187,182,12,12,6,48,24,54,96,131,224,133,
-+	1,147,41,171,47,170,48,185,179,50,186,9,66,33,77,16,8,102,131,192,149,193,134,133,24,131,139,12,178,109,208,136,
-+	205,12,54,4,103,176,97,16,3,52,0,54,20,84,149,6,17,80,133,141,205,174,205,37,141,172,204,141,110,74,16,84,
-+	33,195,115,177,43,147,155,75,123,115,155,18,16,77,200,240,92,236,194,216,236,202,228,166,4,70,29,50,60,151,57,180,
-+	48,178,50,185,166,55,178,50,182,41,65,82,134,12,207,69,174,108,238,173,78,110,172,108,110,74,0,213,33,195,115,177,
-+	75,43,187,75,34,155,162,11,163,43,155,18,72,117,200,240,92,202,220,232,228,242,160,222,210,220,232,230,166,4,105,0,
-+	121,24,0,0,76,0,0,0,51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,
-+	152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,
-+	204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,
-+	135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,
-+	30,102,48,137,59,188,131,59,208,67,57,180,3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,
-+	114,104,7,55,128,135,112,144,135,112,96,7,118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,
-+	135,121,152,129,44,238,240,14,238,224,14,245,192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,
-+	28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,
-+	148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,
-+	224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,15,239,80,15,244,0,0,0,113,32,0,0,23,0,0,0,
-+	86,32,13,151,239,60,190,16,17,192,68,132,64,51,44,132,5,76,195,229,59,143,191,56,192,32,54,15,53,249,197,109,
-+	155,64,53,92,190,243,248,210,228,68,4,74,77,15,53,249,197,109,27,65,53,92,190,243,248,19,113,77,84,68,148,14,
-+	48,248,197,109,219,192,51,92,190,243,248,84,3,68,152,95,220,182,1,28,143,244,7,128,160,0,0,0,97,32,0,0,
-+	49,0,0,0,19,4,65,44,16,0,0,0,7,0,0,0,20,71,0,136,204,0,148,66,57,20,66,201,21,97,0,149,
-+	18,160,49,70,0,130,32,136,127,0,0,0,35,6,9,0,130,96,32,101,132,115,93,201,136,65,2,128,32,24,24,158,
-+	129,97,79,50,98,144,0,32,8,6,198,119,100,25,161,156,64,232,4,66,35,6,13,0,130,96,240,124,72,193,9,65,
-+	211,52,205,104,66,0,140,38,8,193,104,194,32,140,24,24,0,8,130,129,66,6,207,48,98,96,0,32,8,6,74,25,
-+	64,195,136,129,1,128,32,24,40,102,16,13,35,6,9,0,130,96,128,160,193,52,6,99,160,13,35,6,9,0,130,96,
-+	128,160,193,52,6,99,224,8,35,6,9,0,130,96,128,160,193,52,6,99,144,5,35,6,9,0,130,96,128,160,193,52,
-+	6,99,192,53,8,0,0,0,0,0,0,0,
++	29,0,0,0,86,176,13,151,239,60,190,16,80,69,65,68,165,3,12,37,97,0,2,230,23,183,109,6,210,112,249,206,
++	227,11,17,1,76,68,8,52,195,66,88,192,52,92,190,243,248,139,3,12,98,243,80,147,95,220,182,9,84,195,229,59,
++	143,47,77,78,68,160,212,244,80,147,95,220,182,17,84,195,229,59,143,63,17,215,68,69,68,233,0,131,95,220,182,13,
++	60,195,229,59,143,79,53,64,132,249,197,109,27,192,241,72,127,0,8,10,0,0,0,0,97,32,0,0,75,0,0,0,
++	19,4,65,44,16,0,0,0,6,0,0,0,68,102,0,10,161,20,74,174,28,138,48,160,236,74,131,74,9,16,29,1,
++	0,0,0,0,35,6,9,0,130,96,80,113,7,180,109,193,136,65,2,128,32,24,84,29,18,109,155,48,98,144,0,32,
++	8,6,149,151,68,28,55,140,24,36,0,8,130,129,65,6,140,215,77,205,136,65,2,128,32,24,24,101,208,124,158,225,
++	140,24,36,0,8,130,129,97,6,206,247,85,207,136,65,2,128,32,24,24,103,240,128,1,24,32,208,9,132,78,32,52,
++	98,208,0,32,8,6,207,25,56,200,24,8,193,52,77,211,104,66,0,140,38,8,193,104,194,32,140,24,24,0,8,130,
++	129,194,6,211,48,98,96,0,32,8,6,74,27,80,195,136,129,1,128,32,24,40,110,80,13,35,6,7,0,130,96,32,
++	181,1,229,76,163,9,129,48,154,32,12,38,64,242,49,1,146,207,9,132,78,32,52,98,208,0,32,8,6,79,29,112,
++	87,28,8,65,24,132,65,24,132,193,104,66,48,140,24,36,0,8,130,1,146,7,97,48,7,115,144,6,204,136,65,2,
++	128,32,24,32,121,16,6,115,48,7,219,50,98,144,0,32,8,6,72,30,132,193,28,204,1,26,40,35,6,9,0,130,
++	96,128,228,65,24,204,193,28,172,65,128,0,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
 new file mode 100644
@@ -7143,7 +7198,7 @@ index 0000000..31c940b
 +	48,215,96,92,131,113,13,118,53,8,16,0,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..0ed2fba 100644
+index 98483f2..e8e058b 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,24 @@
@@ -7171,15 +7226,12 @@ index 98483f2..0ed2fba 100644
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -12,91 +29,3345 @@
- #include "common/StringUtil.h"
- #include <bit>
+@@ -15,88 +32,3470 @@
+ using PS_ATST  = GSShader::PS_ATST;
+ using PS_AFAIL = GSShader::PS_AFAIL;
  
--using PS_ATST  = GSShader::PS_ATST;
--using PS_AFAIL = GSShader::PS_AFAIL;
-+using PS_ATST  = GSShader::PS_ATST;
-+using PS_AFAIL = GSShader::PS_AFAIL;
-+
+-GSRendererHW::GSRendererHW()
+-	: GSRenderer()
 +GSRendererHW::GSRendererHW()
 +	: GSRenderer()
 +{
@@ -7317,7 +7369,9 @@ index 98483f2..0ed2fba 100644
 +//                     6 reflections, 7 glints, 8 world caustics
 +// The 3D picture of a frame is the colour target that depth-tested, depth-writing triangles go into; when the game next draws a sprite
 +// into it (its HUD, text) or reads it as a texture (a screen effect), the pass lights it once, so the 2D parts drawn after it stay as they
-+// are. Shadows and shafts need the game's camera and sun (GSSetSceneInfo, from a scene.txt), ambient occlusion only the depth.
++// are. Blasts, smoke, shots and bubbles are cards the game blends over the finished scene: they are drawn after the light too, and keep the
++// game's own colours (lit with the rest they took on the water's tint and the shadow of whatever was behind them, and that changed with
++// every move). Shadows and shafts need the game's camera and sun (GSSetSceneInfo, from a scene.txt), ambient occlusion only the depth.
 +namespace
 +{
 +	struct SceneLightState
@@ -7327,14 +7381,20 @@ index 98483f2..0ed2fba 100644
 +		u32 draws = 0;
 +		u32 late = 0; // depth-writing triangle draws into the picture after it was lit (PS2_LIGHT_TRACE)
 +		bool done = false;
++		bool lit = false;       // it was lit before its first card (a blast, smoke, bubbles: SceneCard); what comes at the end is still to do
++		u32 solid = 0, solid_late = 0; // triangles of its solid things so far, and since it was lit
 +		float ofx = 0.0f, ofy = 0.0f; // the scene's drawing offset (XYOFFSET) in pixels
 +		// the fog colours of this frame's fogged scene draws and how many draws used each: the one most of the scene uses is the scene's
 +		// (a blast or a shot is drawn with black fog so that it fades out with distance; taken from the last draw, that black dimmed and
 +		// shifted the water's tint for the frame it was drawn in)
 +		u32 fogs[4] = {};
 +		u32 fog_draws[4] = {};
++		// how the game's fog grows: its share (0 all fog, 255 none) against the depth buffer's value, which it follows in a line
++		double fog_n = 0, fog_z = 0, fog_f = 0, fog_zz = 0, fog_zf = 0;
 +		u8 trigger = 0; // what the picture was lit at (the switch tester's history): 1 a sprite reading the picture, 2 a sprite, 3 triangles
 +	} s_ao;
++	float s_fog_clear = 0.0f, s_fog_full = 0.0f; // 1 / the distance the fog begins at, and 1 / that where nothing is seen through it; 0: not known
++	u32 s_solid_last = 0; // a whole picture's solid triangles, from the last one
 +	u32 s_scene_fog = 0; // the scene's fog colour, kept from frame to frame, as the effects use it (it fades, see SceneConstants)
 +	u32 s_frame_fog = 0, s_frame_fog_draws = 0; // this frame's (the fogged draws' most common colour)
 +	float s_fog_rgb[3] = {}; // the faded colour
@@ -7398,7 +7458,7 @@ index 98483f2..0ed2fba 100644
 +		float shadow_near_range;
 +		bool shadow_player; // the player's sub in a small map of its own, drawn fresh each frame
 +		bool water_steady;  // the water's colour kept steady from frame to frame
-+		int fsr;            // 1: the 3D picture smoothed over time (PS2_FSR); 0: not
++		int fsr;            // AMD's FSR on the 3D picture (PS2_FSR): 1 at its own size, 2 to 5 drawn smaller and enlarged (FsrRatio); 0: not
 +		float fsr_sharp;    // and sharpened by so much, 0 to 1
 +		int ray_lights;     // the lamps' light and their shadows by rays through the same triangles, so many a pixel (PS2_RAY_LIGHTS; 0: off)
 +		bool ray_blasts;    // blasts, shots and torpedoes are lamps too (PS2_RAY_BLASTS; off: their light on the seabed tints the whole view with every shot)
@@ -7454,7 +7514,7 @@ index 98483f2..0ed2fba 100644
 +				// PS2_RAY_SHADOWS: how many rays a pixel (1: hard edges). They take the map's place where the card has them; where it has not,
 +				// the map draws the shadows
 +				const char* fsr = SwitchText("PS2_FSR");
-+				s.fsr = fsr && std::atoi(fsr) > 0 ? 1 : 0;
++				s.fsr = fsr ? std::clamp(std::atoi(fsr), 0, 5) : 0;
 +				s.fsr_sharp = EnvPercent("PS2_FSR_SHARPNESS", 0.0f);
 +				const char* lights = SwitchText("PS2_RAY_LIGHTS");
 +				s.ray_lights = lights ? std::clamp(std::atoi(lights), 0, 16) : 0;
@@ -7531,6 +7591,9 @@ index 98483f2..0ed2fba 100644
 +		float box[6] = {};     // the sub in its own frame, a little larger; lowest corner, highest corner
 +		bool box_ok = false;
 +		double clock = 0.0;
++		u32 finished = 0xffffffffu; // the buffer whose picture is whole: what the game still draws onto it (a last pass after the screen's
++		                            // refresh) does not make it small again; the next picture begins in another buffer, or by clearing this one
++		u32 large = 0;              // pictures in a row that were drawn at the whole size though they were to be small
 +	} s_fsr;
 +
 +	// The shader's constants (scenelight.glsl) for the camera and sun; false: the frame's camera is not usable.
@@ -7667,6 +7730,8 @@ index 98483f2..0ed2fba 100644
 +		std::erase_if(s_glows, [](const Glow& g) { return g.want <= 0.0f && g.level < 0.004f; });
 +	}
 +
++	bool SceneInPlace(); // whether the last pictures were of the mission's place (many of their triangles are the place's own)
++
 +	bool SceneConstants(float* p, const GSVector2i& size, float scale)
 +	{
 +		const float* v = s_scene.view;
@@ -7702,6 +7767,9 @@ index 98483f2..0ed2fba 100644
 +			for (int i = 0; i < 4; i++)
 +				if (s_ao.fog_draws[i] > 0 && (most < 0 || s_ao.fog_draws[i] > s_ao.fog_draws[most]))
 +					most = i;
++			// black while the picture is of the place itself: shots and blasts are drawn with it, and it says nothing about the water
++			if (most >= 0 && s_ao.fogs[most] == 0 && SceneInPlace())
++				most = -1;
 +			if (most >= 0)
 +			{
 +				const u32 f = s_ao.fogs[most];
@@ -7725,6 +7793,27 @@ index 98483f2..0ed2fba 100644
 +			s_fog_frame = s_scene.frames;
 +		}
 +		p[15] = static_cast<float>(s_scene_fog);
++		// the fog's line through this picture's corners, as distances (depth = p[6] + p[7] / z)
++		if (s_ao.fog_n >= 40.0 && p[7] > 0.0f)
++		{
++			const double n = s_ao.fog_n, spread = n * s_ao.fog_zz - s_ao.fog_z * s_ao.fog_z;
++			const double slope = spread > 0.0 ? (n * s_ao.fog_zf - s_ao.fog_z * s_ao.fog_f) / spread : 0.0;
++			if (slope > 0.0)
++			{
++				const double base = (s_ao.fog_f - slope * s_ao.fog_z) / n;
++				const float clear = static_cast<float>(((255.0 - base) / slope - p[6]) / p[7]), full = static_cast<float>(std::max((-base / slope - p[6]) / p[7], 1.0 / 65000.0));
++				if (clear > full && clear < 0.1f)
++				{
++					const bool fresh = s_fog_clear <= 0.0f;
++					s_fog_clear = fresh ? clear : s_fog_clear + (clear - s_fog_clear) * 0.1f;
++					s_fog_full = fresh ? full : s_fog_full + (full - s_fog_full) * 0.1f;
++				}
++			}
++			s_ao.fog_n = 0.0; // once a picture
++			static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
++			if (trace)
++				std::fprintf(stderr, "[light] the fog begins at %.0f, hides all at %.0f\n", 1.0f / std::max(s_fog_clear, 1.0e-6f), 1.0f / std::max(s_fog_full, 1.0e-6f));
++		}
 +
 +		float sun[3] = {s_scene.light[0], s_scene.light[1], s_scene.light[2]};
 +		if (!Normalize(sun))
@@ -7829,6 +7918,8 @@ index 98483f2..0ed2fba 100644
 +		u32 last_start = 0;       // the scene frame the last drawing started in
 +		double waited_ms = 0.0;   // how long the frame waited for the map, since the last report
 +		u32 reports = 0;
++		u32 by_rays = ~0u;        // the last picture whose sun shadows were by rays
++		bool left = false;        // the maps were left as they were since (ShadowStart)
 +	} s_shadow;
 +
 +	constexpr float kNoHeight = -1.0e30f;
@@ -8752,6 +8843,11 @@ index 98483f2..0ed2fba 100644
 +		u32 reports = 0;
 +	} s_known;
 +
++	bool SceneInPlace()
++	{
++		return s_known.of_place > 300 && s_scene.frames - s_shadow.last_start <= 30;
++	}
++
 +	u64 KnownKey(float u, float v, float h)
 +	{
 +		const auto part = [](float x) { return static_cast<u64>(static_cast<s64>(std::floor(x * 0.25f)) & 0x1FFFFF); };
@@ -9015,7 +9111,8 @@ index 98483f2..0ed2fba 100644
 +					k.all.insert(k.all.end(), t.begin() + i, t.begin() + i + 9);
 +			}
 +		}
-+		constexpr size_t kMost = 400000;
++		constexpr u32 kForget = 300; // the game's frames: ten seconds
++		const size_t kMost = whole_place ? 40000 : 400000;
 +		for (size_t i = 0; i + 9 <= tris.size(); i += 9)
 +		{
 +			const float* const t = tris.data() + i;
@@ -9102,6 +9199,14 @@ index 98483f2..0ed2fba 100644
 +				removed = true;
 +				continue;
 +			}
++			// with the game's own lists the place is known without these: what is left is ships that waited, wrecks, simpler models. Kept for good
++			// they were a hundred thousand after ten minutes, and the picture waited for the map to be drawn with all of them
++			if (whole_place && k.frame - one.seen > kForget)
++			{
++				one.gone = 255;
++				removed = true;
++				continue;
++			}
 +			if (std::fabs(t[0] - view.off[0]) > kReach || std::fabs(t[1] - view.off[1]) > kReach)
 +				continue;
 +			float p[3][3], m[3];
@@ -9163,9 +9268,7 @@ index 98483f2..0ed2fba 100644
 +			s_shadow.job.wait();
 +		s_known.newer = !s_known.fresh.empty();
 +	}
- 
--GSRendererHW::GSRendererHW()
--	: GSRenderer()
++
 +	// Starts drawing this frame's triangles into the map (after the map was uploaded for this frame).
 +	void ShadowStart(const LightSwitches& sw)
 +	{
@@ -9248,7 +9351,10 @@ index 98483f2..0ed2fba 100644
 +		std::array<float, 9> axes;
 +		std::memcpy(axes.data(), m.world, sizeof(m.world));
 +		const int mission = s_scene.water[0] >= 1.0f ? static_cast<int>(s_scene.water[0] + 0.5f) - 2 : -1;
-+		m.job = std::async(std::launch::async, [plan, with_near, view, reset, rays, axes, mission]() {
++		// with the sun's shadows by rays (they were, in this picture) nothing reads the map: it is left as it is, which was most of this thread's
++		// work, and drawn afresh when it is wanted again
++		const bool leave = rays && sw.ray_shadows > 0 && m.by_rays == m.frame && sw.ray_map <= 0.0f && m.layer[0].built;
++		m.job = std::async(std::launch::async, [plan, with_near, view, reset, rays, axes, mission, leave]() {
 +			// one that does not is left out; when the next ones do not either, the place is another one
 +			const bool agrees = reset || (PlaceTake(reinterpret_cast<const float(*)[3]>(axes.data())) ? PlaceAgrees(s_shadow.work) : ShadowAgrees(s_shadow.work, s_shadow.layer[0]));
 +			s_shadow.astray = agrees ? 0 : s_shadow.astray + 1;
@@ -9260,9 +9366,16 @@ index 98483f2..0ed2fba 100644
 +			float world[3][3];
 +			std::memcpy(world, axes.data(), sizeof(world));
 +			const bool exact = SceneKeep(s_shadow.work, view, afresh, mission, world, rays);
-+			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_known.all, view, afresh, exact);
++			if (leave && exact) // (without the game's own lists the map is also what tells one place from another)
++			{
++				s_shadow.left = true;
++				return;
++			}
++			const bool anew = afresh || s_shadow.left;
++			s_shadow.left = false;
++			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_known.all, view, anew, exact);
 +			if (with_near)
-+				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_known.all, view, afresh, exact);
++				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_known.all, view, anew, exact);
 +		});
 +	}
 +} // namespace
@@ -9282,16 +9395,43 @@ index 98483f2..0ed2fba 100644
 -	pxAssert(!g_texture_cache);
 -	g_texture_cache = std::make_unique<GSTextureCache>();
 -	GSTextureReplacements::Initialize();
-+	// this picture's part of a pixel, once a picture: the Halton sequence by 2 and 3, eight steps
++	// PS2_FSR_TEST (a test): the picture enlarged plainly where there is no FSR, to try all the rest without it
++	bool FsrStandIn()
++	{
++		static const bool on = std::getenv("PS2_FSR_TEST") != nullptr;
++		return on || FsrDump();
++	}
++	bool FsrThere() { return FsrStandIn() || g_gs_device->HasTemporalAA(); }
+ 
+-	// Hope nothing requires too many draw calls.
+-	m_drawlist.reserve(2048);
++	// how much larger the result is than the 3D picture is drawn, each way: AMD's own steps (quality, balanced, performance, ultra performance)
++	float FsrRatio(int fsr)
++	{
++		static constexpr float ratio[6] = {1.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
++		return ratio[std::clamp(fsr, 0, 5)];
++	}
++	// the scale of the 3D picture when all else has this one: in 64ths, so that the usual sizes come to whole pixels; never the console's own,
++	// which PCSX2's renderer treats as another kind of picture
++	float FsrSceneScale(int fsr, float whole)
++	{
++		if (fsr < 2 || whole <= 1.25f)
++			return whole;
++		return std::max(std::round(whole / FsrRatio(fsr) * 64.0f) / 64.0f, 1.25f);
++	}
+ 
+-	memset(static_cast<void*>(&m_conf), 0, sizeof(m_conf));
++	// this picture's part of a pixel, once a picture: the Halton sequence by 2 and 3; eight steps, more when it is enlarged
 +	void FsrJitter()
 +	{
 +		if (s_fsr.picture == s_scene.picture)
 +			return;
 +		s_fsr.picture = s_scene.picture;
 +		s_fsr.jitter[0] = s_fsr.jitter[1] = 0.0f;
-+		if (!s_fsr.any || s_scene.picture - s_fsr.done > 3 || (!FsrDump() && !g_gs_device->HasTemporalAA()))
++		if (!s_fsr.any || s_scene.picture - s_fsr.done > 8 || !FsrThere())
 +			return; // not a picture that will be smoothed, as far as one can tell
-+		s_fsr.phase = s_fsr.phase % 8 + 1;
++		const float ratio = FsrRatio(Switches().fsr);
++		s_fsr.phase = s_fsr.phase % static_cast<int>(8.0f * ratio * ratio + 0.5f) + 1;
 +		for (int k = 0; k < 2; k++)
 +		{
 +			const int base = 2 + k;
@@ -9305,8 +9445,8 @@ index 98483f2..0ed2fba 100644
 +		}
 +	}
  
--	// Hope nothing requires too many draw calls.
--	m_drawlist.reserve(2048);
+-	ResetStates();
+-}
 +	// 4x4 matrices of an affine change of frame, points as rows
 +	struct Affine
 +	{
@@ -9357,8 +9497,27 @@ index 98483f2..0ed2fba 100644
 +
 +	void FsrDumpPicture(GSTexture* rt, GSTexture* depth, const float* q, bool reset);
 +
-+	void FsrDraw(const LightSwitches& sw, const float* effects, GSTexture* rt, GSTexture* depth, float scale)
++	// the picture put together from this one and the last, whole (the scale of all but the 3D picture) as large; null: it stays as it is
++	GSTexture* FsrDraw(const LightSwitches& sw, const float* effects, GSTexture* rt, GSTexture* depth, float scale, float whole, const GSVector2i& unscaled)
 +	{
++		if (!FsrThere())
++			return nullptr;
++		s_fsr.large = scale != FsrSceneScale(sw.fsr, whole) ? s_fsr.large + 1 : 0;
++		if (s_fsr.large > 0 && (s_fsr.large < 4 || scale != whole)) // a kind of picture that is never drawn small is smoothed as it is
++		{
++			// drawn at the whole size as yet: the next one is drawn for this
++			s_fsr.any = true;
++			s_fsr.done = s_scene.picture;
++			s_fsr.player_ok = false;
++			std::memset(s_fsr.view, 0, sizeof(s_fsr.view));
++			return nullptr;
++		}
++		const GSVector2i large = scale == whole ? rt->GetSize() : GSTextureCache::ScaleRenderTargetSize(unscaled, whole);
++		// of the picture's own kind: the game's blasts are drawn by reading the picture they are drawn onto, and Direct3D 12 refuses the whole
++		// list of commands when that is done with an ordinary render target
++		GSTexture* const result = g_gs_device->CreateCompatible(rt, large.x, large.y, false);
++		if (!result)
++			return nullptr;
 +		const GSVector2i size = rt->GetSize();
 +		float q[64] = {};
 +		q[0] = effects[6];
@@ -9428,12 +9587,13 @@ index 98483f2..0ed2fba 100644
 +			std::copy_n(s_fsr.box + 3, 3, q + 48);
 +			q[47] = 1.0f;
 +		}
- 
--	memset(static_cast<void*>(&m_conf), 0, sizeof(m_conf));
++
 +		const double now = s_smooth_clock ? s_smooth_vsyncs * (1000.0 / 60.0) : static_cast<double>(s_scene.frames) * (1000.0 / 60.0);
 +		const float ms = static_cast<float>(std::clamp(now - s_fsr.clock, 1.0, 100.0));
 +		s_fsr.clock = now;
-+		const bool drawn = FsrDump() || g_gs_device->DoTemporalAA(rt, depth, q, reset, ms);
++		const bool drawn = FsrStandIn() || g_gs_device->DoTemporalAA(rt, depth, result, q, reset, ms);
++		if (FsrStandIn())
++			g_gs_device->StretchRect(rt, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), result, GSVector4(GSVector4i(0, 0, large.x, large.y)), ShaderConvert::COPY, Filter::Biln);
 +		if (FsrDump())
 +			FsrDumpPicture(rt, depth, q, reset);
 +		s_fsr.any = drawn;
@@ -9441,10 +9601,13 @@ index 98483f2..0ed2fba 100644
 +		std::memcpy(s_fsr.view, s_scene.view, sizeof(s_fsr.view));
 +		s_fsr.player_ok = s_scene.player_ok;
 +		std::memcpy(s_fsr.player, s_scene.player, sizeof(s_fsr.player));
++		if (drawn)
++			return result;
++		g_gs_device->Recycle(result);
++		return nullptr;
 +	}
  
--	ResetStates();
--}
+-void GSRendererHW::SetTCOffset()
 +	void FsrDumpPicture(GSTexture* rt, GSTexture* depth, const float* q, bool reset)
 +	{
 +		static int number = 0;
@@ -9688,18 +9851,11 @@ index 98483f2..0ed2fba 100644
 +				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::EnvReflect, depth, s_env, rt, r);
 +			}
 +		}
- 
--void GSRendererHW::SetTCOffset()
--{
--	m_userhacks_tcoffset_x = std::max<s32>(GSConfig.UserHacks_TCOffsetX, 0) / -1000.0f;
--	m_userhacks_tcoffset_y = std::max<s32>(GSConfig.UserHacks_TCOffsetY, 0) / -1000.0f;
--	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
--}
++
 +		// the effects' size: half the picture each way when it is large (PS2_LIGHT_HALF)
 +		const bool half = sw.half >= 0 ? sw.half != 0 : scale >= 3.0f;
 +		const GSVector2i fx_size = half ? GSVector2i(std::max(size.x / 2, 1), std::max(size.y / 2, 1)) : size;
- 
--GSRendererHW::~GSRendererHW()
++
 +		if (shadow_map && colour && lit)
 +		{
 +			// one map's constants (ps_shadowmap, ps_shafts): the camera's frame to its texels and heights, its size and window
@@ -9772,6 +9928,8 @@ index 98483f2..0ed2fba 100644
 +					}
 +				}
 +				const bool by_rays = rays && sw.ray_shadows > 0;
++				if (by_rays)
++					s_shadow.by_rays = s_scene.picture;
 +				if (!by_rays)
 +					g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowMap, depth, map, target, c);
 +				// the near map over it, inside its window (p7.x), fading into the far one by its edge
@@ -10151,6 +10309,8 @@ index 98483f2..0ed2fba 100644
 +				w[28] = under ? sw.blur : 0.0f;
 +				w[29] = sw.blur_start;
 +				w[30] = sw.blur_start * 3.0f;
++				// where the game's fog begins (whole part) and hides all (65536ths)
++				w[31] = s_fog_clear > 0.0f ? std::floor(1.0f / s_fog_clear) + std::min(1.0f / s_fog_full / 65536.0f, 0.999f) : 0.0f;
 +				// the steady colour (taken above, from the picture as the game drew it; here only when nothing else needed a copy then)
 +				if (steady && (w[8] > 0.0f || w[9] > 0.0f))
 +				{
@@ -10173,12 +10333,23 @@ index 98483f2..0ed2fba 100644
 +
 +namespace
  {
--	g_texture_cache.reset();
+-	m_userhacks_tcoffset_x = std::max<s32>(GSConfig.UserHacks_TCOffsetX, 0) / -1000.0f;
+-	m_userhacks_tcoffset_y = std::max<s32>(GSConfig.UserHacks_TCOffsetY, 0) / -1000.0f;
+-	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
 -}
  
--void GSRendererHW::Destroy()
+-GSRendererHW::~GSRendererHW()
 +} // namespace
 +
++// at a picture's end
++static void SceneSolid()
+ {
+-	g_texture_cache.reset();
++	if (s_ao.solid > 0)
++		s_solid_last = s_ao.solid + s_ao.solid_late;
+ }
+ 
+-void GSRendererHW::Destroy()
 +int GSLiveSwitchNumber(const char* name)
  {
 -	g_texture_cache->RemoveAll(true, true, true);
@@ -10198,6 +10369,7 @@ index 98483f2..0ed2fba 100644
 +void GSNextPicture()
  {
 -	g_texture_cache->ReadbackAll();
++	SceneSolid();
 +	s_ao = {};
 +	s_scene.picture++;
  }
@@ -10208,8 +10380,11 @@ index 98483f2..0ed2fba 100644
 -	return g_texture_cache->LookupPaletteSource(CBP, CPSM, CBW, offset, scale, size);
 +	s_smooth_clock = on;
 +	s_smooth_vsyncs = vsyncs;
-+	if (on)
-+		s_scene.frames = static_cast<u32>(vsyncs);
++	// the game's new picture is drawn first, then those that lead up to it: the count stays while the clock goes back for them. (Gone back
++	// with it, "how long since" came out as billions: the water's colour and the smoothed lighting began anew with every picture of the
++	// game, and a blast's black fog turned the sea into a menu, without its tint, for as long as the shots lasted)
++	if (const u32 frame = static_cast<u32>(vsyncs); on && (frame > s_scene.frames || s_scene.frames - frame > 60))
++		s_scene.frames = frame;
  }
  
 -bool GSRendererHW::CanUpscale()
@@ -10555,9 +10730,10 @@ index 98483f2..0ed2fba 100644
 +	LiveSwitches(s_ao.done);
 +	static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +	if (trace)
-+		std::fprintf(stderr, "[light] frame %u draws %u lit %d scene age %u late %u screen %g %g %g %g proj %g %g %g\n", s_scene.frames, s_ao.draws,
-+			s_ao.done ? 1 : 0, s_scene.age, s_ao.late, s_scene.screen[0], s_scene.screen[5], s_scene.screen[12], s_scene.screen[13],
++		std::fprintf(stderr, "[light] frame %u draws %u lit %d scene age %u late %u solid %u then %u of %u screen %g %g %g %g proj %g %g %g\n", s_scene.frames, s_ao.draws,
++			s_ao.done ? 1 : 0, s_scene.age, s_ao.late, s_ao.solid, s_ao.solid_late, s_solid_last, s_scene.screen[0], s_scene.screen[5], s_scene.screen[12], s_scene.screen[13],
 +			s_scene.proj[0], s_scene.proj[5], s_scene.proj[11]);
++	SceneSolid();
 +	s_ao = {};
 +	if (s_scene.age < 1000)
 +		s_scene.age++;
@@ -10567,7 +10743,47 @@ index 98483f2..0ed2fba 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +8401,163 @@ void GSRendererHW::Draw()
+@@ -167,7 +3566,7 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
+ 	TEX0.TBW = curFramebuffer.FBW;
+ 	TEX0.PSM = curFramebuffer.PSM;
+ 
+-	if (GSTextureCache::Target* rt = g_texture_cache->LookupDisplayTarget(TEX0, framebufferSize, GetTextureScaleFactor(), false))
++	if (GSTextureCache::Target* rt = g_texture_cache->LookupDisplayTarget(TEX0, framebufferSize, GetUpscaleMultiplier(), false))
+ 	{
+ 		const u32 bp_adj = (TEX0.TBP0 < rt->m_TEX0.TBP0 && rt->UnwrappedEndBlock() > GS_MAX_BLOCKS) ? (TEX0.TBP0 + GS_MAX_BLOCKS) : TEX0.TBP0;
+ 		rt->Update();
+@@ -202,7 +3601,7 @@ GSTexture* GSRendererHW::GetFeedbackOutput(float& scale)
+ 	TEX0.TBW = m_regs->EXTBUF.EXBW;
+ 	TEX0.PSM = PCRTCDisplays.PCRTCDisplays[index].PSM;
+ 
+-	GSTextureCache::Target* rt = g_texture_cache->LookupDisplayTarget(TEX0, fb_size, GetTextureScaleFactor(), true);
++	GSTextureCache::Target* rt = g_texture_cache->LookupDisplayTarget(TEX0, fb_size, GetUpscaleMultiplier(), true);
+ 	if (!rt)
+ 		return nullptr;
+ 
+@@ -1512,7 +4911,20 @@ void GSRendererHW::MergeSprite(GSTextureCache::Source* tex)
+ 
+ float GSRendererHW::GetTextureScaleFactor()
+ {
+-	return GetUpscaleMultiplier();
++	// ps2-native-recomp: with PS2_FSR 2 to 5 the 3D picture is drawn smaller, until FSR has put it together; what is drawn after (the display),
++	// and pictures with no 3D (as far as one can tell from the last ones), at the whole size
++	const int fsr = Switches().fsr;
++	const float whole = GetUpscaleMultiplier();
++	const bool two = fsr >= 2 && whole > 1.25f && s_fsr.any && s_scene.picture - s_fsr.done <= 8 && Switches().debug == 0;
++	g_texture_cache->m_two_scales = two;
++	if (two && !s_ao.done)
++	{
++		if (s_fsr.finished == m_cached_ctx.FRAME.Block() && !(m_vt.m_primclass == GS_SPRITE_CLASS && !PRIM->TME && !PRIM->ABE))
++			return whole;
++		s_fsr.finished = 0xffffffffu;
++		return FsrSceneScale(fsr, whole);
++	}
++	return whole;
+ }
+ 
+ GSVector2i GSRendererHW::GetValidSize(const GSTextureCache::Source* tex, const bool is_shuffle)
+@@ -5130,6 +8542,213 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -10587,6 +10803,7 @@ index 98483f2..0ed2fba 100644
 +				GSState::s_offscreen_triangle = ShadowOffscreenTriangle;
 +			if (s_ao.done)
 +				s_ao.late++;
++			(s_ao.done || s_ao.lit ? s_ao.solid_late : s_ao.solid) += m_index->tail / 3;
 +			if (!s_ao.done)
 +			{
 +				if (s_ao.rt != rt || s_ao.ds != ds)
@@ -10599,6 +10816,20 @@ index 98483f2..0ed2fba 100644
 +				if (PRIM->FGE)
 +				{
 +					const u32 f = m_draw_env->FOGCOL.U32[0] & 0xFFFFFFu;
++					if (f != 0 && f == s_frame_fog)
++						for (u32 i = 0; i < m_vertex->next; i += 16)
++						{
++							const GSVertex& v = m_vertex->buff[i];
++							const u32 share = v.FOG & 0xFF;
++							if (share < 8 || share > 247)
++								continue;
++							const double z = static_cast<double>(v.XYZ.Z) / 4294967296.0;
++							s_ao.fog_n += 1.0;
++							s_ao.fog_z += z;
++							s_ao.fog_f += share;
++							s_ao.fog_zz += z * z;
++							s_ao.fog_zf += z * share;
++						}
 +					for (int i = 0; i < 4; i++)
 +					{
 +						if (s_ao.fog_draws[i] == 0 || s_ao.fogs[i] == f)
@@ -10623,13 +10854,20 @@ index 98483f2..0ed2fba 100644
 +		// triangles drawn with no depth test (the game's full-screen pass after the 3D, the radar's disc, the HUD), or a draw reading the
 +		// picture with no depth test. Sprites drawn with a depth test are part of the 3D: shots, blasts, bubbles (a shot drawn early in
 +		// the scene lit it there, and all the 3D drawn after the shot went without light, shadow or murk: a lighter picture while firing)
-+		else if (!s_ao.done && s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u) &&
++		// the first card over the scene: blended, tested against the depth but not written to it, a quad or two. The game draws its solid
++		// things before (but for a few specks); a card that comes early, with much of the scene still to be drawn, is left for the end
++		else if (const bool card = !s_ao.done && !s_ao.lit && s_ao.draws >= 20u && s_scene.age <= 2 && rt && rt == s_ao.rt && ds && ds == s_ao.ds &&
++								   m_vt.m_primclass == GS_TRIANGLE_CLASS && PRIM->ABE && m_cached_ctx.ZBUF.ZMSK && m_cached_ctx.TEST.ZTE &&
++								   m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL && m_index->tail <= 12 && s_ao.solid * 2 >= s_solid_last && Switches().debug == 0 &&
++								   Switches().lens <= 0.0f && g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds);
++				 card || (!s_ao.done && s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u) &&
 +				 (!m_cached_ctx.TEST.ZTE || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS) &&
 +				 ((rt && rt == s_ao.rt && (m_vt.m_primclass == GS_SPRITE_CLASS || m_vt.m_primclass == GS_TRIANGLE_CLASS)) ||
 +					 (src && src->m_from_target == s_ao.rt)) &&
-+				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds))
++				 g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds)))
 +		{
 +			LightSwitches sw = Switches();
++			const bool lit_before = s_ao.lit;
 +			s_ao.trigger = (src && src->m_from_target == s_ao.rt) ? 1 : (m_vt.m_primclass == GS_SPRITE_CLASS ? 2 : 3);
 +			{
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
@@ -10654,7 +10892,7 @@ index 98483f2..0ed2fba 100644
 +			// the menus are 3D pictures too (the base's pipes and screens, the turning globe), with a camera and a sun of their own, but they
 +			// are no sea: the water's tint and the rest of the underwater light came and went there. A place under the sea is drawn with fog
 +			// of the water's colour, a menu's is black. Half a second without any (a cut, a picture with nothing far away) is not yet a menu
-+			const bool sea = s_sea_seen != 0 && s_scene.frames - s_sea_seen <= 30;
++			const bool sea = s_sea_seen != 0 && (s_scene.frames - s_sea_seen <= 30 || SceneInPlace());
 +			if (scene_ok && !sea && sw.debug == 0)
 +			{
 +				sw.water = sw.shadows = sw.rays = sw.reflections = sw.glints = sw.caustics = sw.caustics_world = sw.sub_lights = 0.0f;
@@ -10699,7 +10937,7 @@ index 98483f2..0ed2fba 100644
 +			const bool water = scene_ok && sw.debug == 0 && (sw.lens > 0.0f || (under && (sw.absorption > 0.0f || sw.murk > 0.0f || sw.shimmer > 0.0f || sw.blur > 0.0f)));
 +			// the shadow map, when this frame's triangles were caught; the effects know it from the shadow length's sign
 +			const bool shadow_on = scene_ok && sw.shadow_map && sw.shadows > 0.0f && lit;
-+			const bool shadow_map = shadow_on && ShadowReady();
++			const bool shadow_map = !lit_before && shadow_on && ShadowReady();
 +			if (shadow_map)
 +				p[14] = -p[14];
 +			else if (shadow_on)
@@ -10712,26 +10950,54 @@ index 98483f2..0ed2fba 100644
 +				p[5] = 0.0f;
 +			const bool window = scene_ok && under && sw.debug == 0 && sw.window > 0.0f;
 +			const bool headlights = scene_ok && under && sw.debug == 0 && sw.headlights > 0.0f;
-+			if ((lit || bloom || lamps || water || window || headlights) && s_ao.ds->m_texture->GetSize() == size)
++			{
++				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
++				if (trace)
++					std::fprintf(stderr, "[light at] frame %u picture %u: %s, camera %d, sea %d, under %d, water %d (%.0f %.2f %.2f %.2f), map %d, tint %.2f, fog %06x, whole %d, %dx%d and depth %dx%d\n", s_scene.frames, s_scene.picture,
++						card ? "a card" : (lit_before ? "the end" : "the end, not lit yet"), scene_ok, sea, under, water, s_scene.water[0], s_scene.water[1], s_scene.water[2], s_scene.water[3], shadow_map,
++						p[3], s_scene_fog, s_scene.whole, size.x, size.y, s_ao.ds->m_texture->GetWidth(), s_ao.ds->m_texture->GetHeight());
++			}
++			if (!lit_before && (lit || bloom || lamps || water || window || headlights) && s_ao.ds->m_texture->GetSize() == size)
 +			{
 +				const bool environment = scene_ok && under && sw.debug == 0 && sw.reflections > 0.0f && sw.reflection_fill > 0.0f;
 +				LightScene(sw, p, s_ao.ds->m_texture, s_ao.rt->m_texture, scale, lit, bloom, lamps, water, under && scene_ok && sw.debug == 0,
 +					shadow_map, environment, map_rays);
 +			}
-+			if (sw.fsr && scene_ok && sw.debug == 0 && s_ao.ds->m_texture->GetSize() == size)
-+				FsrDraw(sw, p, s_ao.rt->m_texture, s_ao.ds->m_texture, scale);
-+			if (shadow_on)
-+				ShadowStart(sw);
-+			else
-+				s_shadow.tris.clear();
-+			s_ao.done = true;
++			s_ao.lit = true;
++			if (!card && sw.fsr && scene_ok && sw.debug == 0 && s_ao.ds->m_texture->GetSize() == size)
++			{
++				const float whole = GetUpscaleMultiplier();
++				if (GSTexture* result = FsrDraw(sw, p, s_ao.rt->m_texture, s_ao.ds->m_texture, scale, whole, s_ao.rt->m_unscaled_size))
++				{
++					g_texture_cache->Rescaled(s_ao.rt, result, whole, src);
++					s_fsr.finished = s_ao.rt->m_TEX0.TBP0;
++					// this draw's own depth, too, when it is onto this picture: the two have to be of one size
++					if (rt == s_ao.rt && ds && ds->m_scale != whole)
++					{
++						const GSVector2i large = GSTextureCache::ScaleRenderTargetSize(ds->m_unscaled_size, whole);
++						if (GSTexture* deep = g_gs_device->CreateCompatible(ds->m_texture, large.x, large.y, false))
++						{
++							g_gs_device->StretchRect(ds->m_texture, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), deep, GSVector4(GSVector4i(0, 0, large.x, large.y)), ShaderConvert::DEPTH_COPY, Filter::Nearest);
++							g_texture_cache->Rescaled(ds, deep, whole, src);
++						}
++					}
++				}
++			}
++			if (!card)
++			{
++				if (shadow_on)
++					ShadowStart(sw);
++				else
++					s_shadow.tris.clear();
++				s_ao.done = true;
++			}
 +		}
 +	}
 +
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +9078,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +9269,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -10758,7 +11024,7 @@ index 98483f2..0ed2fba 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +9211,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +9402,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -10773,7 +11039,7 @@ index 98483f2..0ed2fba 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -6212,6 +9668,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
+@@ -6212,6 +9859,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
  	m_conf.cb_vs.vertex_scale = GSVector2(sx, sy);
  	m_conf.cb_vs.vertex_offset = GSVector2(ox * sx + ox2 + 1, oy * sy + oy2 + 1);
  
@@ -10788,7 +11054,7 @@ index 98483f2..0ed2fba 100644
  	m_conf.vs.iip = !IsFlatShaded();
  }
  
-@@ -10270,6 +13734,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +13925,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -10977,7 +11243,7 @@ index 0000000..2dd289a
 +	}
 +} // namespace GSSharpText
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
-index 933ac73..3ae35f1 100644
+index 933ac73..46cad34 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.cpp
 @@ -4,6 +4,7 @@
@@ -10996,6 +11262,17 @@ index 933ac73..3ae35f1 100644
  
  				// Don't bother copying the old target in if the whole thing is dirty.
  				if (dst->m_dirty.empty() || (~dst->m_dirty.GetDirtyChannels() & GSUtil::GetChannelMask(TEX0.PSM)) != 0 ||
+@@ -3009,8 +3011,8 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper&
+ 		m_target_memory_usage = (m_target_memory_usage - dst->m_texture->GetMemUsage()) + tex->GetMemUsage();
+ 
+ 		// If we're changing resolution scale, just toss the texture, it's not going to get reused.
+-		if ((!GSConfig.UserHacks_NativePaletteDraw && !dst->m_downscaled && rescaler.m_scale != 1.0f) ||
+-			(dst->m_scale != 1.0f && rescaler.m_scale != 1.0f))
++		if (!m_two_scales && ((!GSConfig.UserHacks_NativePaletteDraw && !dst->m_downscaled && rescaler.m_scale != 1.0f) ||
++			(dst->m_scale != 1.0f && rescaler.m_scale != 1.0f)))
+ 			delete dst->m_texture;
+ 		else
+ 			g_gs_device->Recycle(dst->m_texture);
 @@ -3042,6 +3044,7 @@ GSTextureCache::Target* GSTextureCache::ProcessTargetAfterLookup(RescaleHelper&
  		dst->m_texture = tex;
  		dst->m_alpha_min = 0;
@@ -11098,12 +11375,26 @@ index 933ac73..3ae35f1 100644
  	m_32_bits_fmt |= (GSLocalMemory::m_psm[TEX0.PSM].trbpp != 16);
  }
  
-@@ -9206,3 +9251,13 @@ u64 GSTextureCache::HashCacheKeyHash::operator()(const HashCacheKey& key) const
+@@ -9206,3 +9251,27 @@ u64 GSTextureCache::HashCacheKeyHash::operator()(const HashCacheKey& key) const
  		static_cast<u64>(key.region_width) | (static_cast<u64>(key.region_height) << 16));
  	return h;
  }
 +
 +// ps2-native-recomp (PS2_AO): a target kept from an earlier draw may have gone since
++void GSTextureCache::Rescaled(Target* t, GSTexture* texture, float scale, Source* src)
++{
++	m_target_memory_usage = (m_target_memory_usage - t->m_texture->GetMemUsage()) + texture->GetMemUsage();
++	g_gs_device->Recycle(t->m_texture);
++	t->m_texture = texture;
++	t->m_scale = scale;
++	t->m_downscaled = false;
++	if (src && src->m_target && src->m_from_target == t && src->m_shared_texture)
++	{
++		src->m_texture = texture;
++		src->m_scale = scale;
++	}
++}
++
 +bool GSTextureCache::HasTarget(const Target* t) const
 +{
 +	for (int type = 0; type < 2; type++)
@@ -11113,7 +11404,7 @@ index 933ac73..3ae35f1 100644
 +	return false;
 +}
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
-index feb5d79..83663d6 100644
+index feb5d79..07f5fa0 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSTextureCache.h
 @@ -238,6 +238,9 @@ public:
@@ -11126,11 +11417,26 @@ index feb5d79..83663d6 100644
  
  		// Valid alpha means "we have rendered to the alpha channel of this target".
  		// A false value means that the alpha in local memory is still valid/up-to-date.
-@@ -605,6 +608,7 @@ public:
+@@ -466,9 +469,6 @@ protected:
+ 	bool PreloadTarget(GIFRegTEX0 TEX0, const GSVector2i& size, const GSVector2i& valid_size, bool is_frame,
+ 		bool preload, bool preserve_target, const GSVector4i draw_rect, Target* dst, GSTextureCache::Source* src = nullptr);
+ 
+-	// Returns scaled texture size.
+-	static GSVector2i ScaleRenderTargetSize(const GSVector2i& sz, float scale);
+-
+ 	/// Expands a target when the block pointer for a display framebuffer is within another target, but the read offset
+ 	/// plus the height is larger than the current size of the target.
+ 	void ScaleTargetForDisplay(Target* t, const GIFRegTEX0& dispfb, int real_w, int real_h);
+@@ -605,6 +605,12 @@ public:
  
  	/// Invalidates a temporary source, a partial copy only created from the current RT/DS for the current draw.
  	void InvalidateTemporarySource();
++	// Returns scaled texture size.
++	static GSVector2i ScaleRenderTargetSize(const GSVector2i& sz, float scale);
 +	bool HasTarget(const Target* t) const; // ps2-native-recomp: is t still one of the targets (PS2_AO)
++	/// ps2-native-recomp (PS2_FSR): t goes on as texture, which has its picture at another scale; src: a source that may be t itself.
++	void Rescaled(Target* t, GSTexture* texture, float scale, Source* src);
++	bool m_two_scales = false; // the 3D picture is drawn smaller than the rest: targets change their scale in every picture
  	void SetTemporaryZ(GSTexture* temp_z);
  	GSTexture* GetTemporaryZ();
  	TempZAddress GetTemporaryZInfo();

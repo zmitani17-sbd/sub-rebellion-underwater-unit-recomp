@@ -71,8 +71,10 @@ PS2_RAY_LIGHTS=0
 # The water's surface mirrors the place by rays (1 = on): true shapes, also of what is off the screen. PS2_REFLECTIONS sets how strong. Needs the
 # same as the lamps.
 PS2_RAY_REFLECTIONS=0
-# AMD's FSR over the 3D picture at its own size, for smooth edges (1 = on; FSR 4 on RX 9000 cards, else FSR 3.1). Direct3D 12 only. AMD's two
-# libraries belong in pcsx2-gs/bin/resources/ffx. PS2_FSR_SHARPNESS (0 to 100) sharpens it a little.
+# AMD's FSR (FSR 4 on RX 9000 cards, else FSR 3.1). The 3D picture is drawn smaller than the size you picked and FSR makes it that size:
+# 2 = quality (1.5 times each way, so 5x is drawn at 3.3x), 3 = balanced (1.7), 4 = performance (2), 5 = ultra performance (3).
+# 1 = drawn at the full size, FSR only smooths the edges. 0 = off. The HUD and menus are always at the full size. Direct3D 12 only. AMD's
+# two libraries belong in pcsx2-gs/bin/resources/ffx. PS2_FSR_SHARPNESS (0 to 100) sharpens it a little.
 PS2_FSR=0
 PS2_SHADOW_MAP_SIZE=2048
 PS2_SHADOW_MAP_RANGE=1600

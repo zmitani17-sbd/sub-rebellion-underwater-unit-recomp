@@ -55,6 +55,7 @@ everything on.
 - Ray-traced sun shadows, for graphics cards that can do it (off by default)
 - Ray-traced lamps: the sub's headlight, explosions and torpedoes light up walls and the seabed, and whatever stands in the way
   casts a shadow (off by default)
+- Ray-traced reflections: seen from below, the water's surface mirrors buildings in their true shape (off by default)
 - FSR 4, AMD's edge smoothing (off by default). It runs on an RX 9070 XT; its effect on speed has not been measured yet
 
 ## Performance
@@ -94,7 +95,7 @@ played on.
 
 1. Finish the shadow tests and turn steady shadows on for everyone
 2. Measure what FSR 4 and the ray-traced lamps cost, and tune them
-3. More ray tracing: true reflections, and particles that catch the light
+3. More ray tracing, such as particles that catch the light
 
 These are plans, not promises.
 

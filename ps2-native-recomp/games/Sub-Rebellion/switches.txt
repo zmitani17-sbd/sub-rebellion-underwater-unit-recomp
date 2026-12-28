@@ -68,6 +68,9 @@ PS2_RAY_SHADOWS=0
 # place, and what stands in the way casts shadows in their light and in its glow in the water. Needs PS2_SHADOW_MAP or PS2_RAY_SHADOWS on, and a
 # card with ray tracing.
 PS2_RAY_LIGHTS=0
+# The water's surface mirrors the place by rays (1 = on): true shapes, also of what is off the screen. PS2_REFLECTIONS sets how strong. Needs the
+# same as the lamps.
+PS2_RAY_REFLECTIONS=0
 # AMD's FSR over the 3D picture at its own size, for smooth edges (1 = on; FSR 4 on RX 9000 cards, else FSR 3.1). Direct3D 12 only. AMD's two
 # libraries belong in pcsx2-gs/bin/resources/ffx. PS2_FSR_SHARPNESS (0 to 100) sharpens it a little.
 PS2_FSR=0

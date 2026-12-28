@@ -91,7 +91,7 @@ leave the HUD alone.
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
 | `PS2_RAY_SHADOWS` | The sun's shadows by rays through the scene's own triangles, so many a pixel (8 is a good number), in place of the shadow map's (off by default). Direct3D 12 with DXR 1.1 or Vulkan with ray queries; other cards keep the map. What the view has left stays in the scene for the rays, by the same rules as in the map. The Direct3D 12 shader comes compiled (`scripts/rayshadow_dxil.sh` makes it) |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; what stands still in the place is read from the game's own models (`place` in `scene.txt`), so a building's shadow does not hang on whether the camera sees it (`PS2_SHADOW_PLACE=0`: only what is drawn, for comparison). `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
@@ -137,6 +137,12 @@ What keeps the shadows steady:
 - The game does not draw faces turned from the camera, so a roof seen from below is not in the picture: a
   thing that has stood still for eight frames loses its shadow only when the camera sees past its place,
   not when it is merely not drawn. Moving things are let go at once.
+- What stands still comes from the game's memory, not from the picture (`runtime/src/scene_place.hpp`): the field, the things
+  placed in it and those that can be destroyed, about 120 things and 30,000 triangles in mission 1. Of what the game draws only
+  the rest is taken (subs, enemies, torpedoes); a piece the clipper cut off a cliff counts as the cliff.
+- Light casts no shadow: what is drawn by adding to the picture is left out. The game's own beams from the surface, three that
+  follow the player and leap ahead as it goes, laid shadows the size of a building that came and went in a frame.
+- With the camera above the sea nothing is learned from the picture: the waves are twenty thousand triangles that never lie still.
 - The sea's surface casts no shadow. The game draws it with its depth a little off, by 8.2e-6 times the
   camera's depth times the distance, so the test for it allows for that.
 - A frame whose scenery does not lie where the map has it (at a cut the camera can be the one of the frame

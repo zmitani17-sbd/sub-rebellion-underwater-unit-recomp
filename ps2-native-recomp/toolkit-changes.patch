@@ -3278,7 +3278,7 @@ index 0000000..3b57425
 +
 +#endif
 diff --git a/pcsx2-gs/pcsx2/GS/GSState.cpp b/pcsx2-gs/pcsx2/GS/GSState.cpp
-index 3537d3e..5430506 100644
+index 3537d3e..eecd28b 100644
 --- a/pcsx2-gs/pcsx2/GS/GSState.cpp
 +++ b/pcsx2-gs/pcsx2/GS/GSState.cpp
 @@ -5970,6 +5970,19 @@ __forceinline void GSState::VertexKick(u32 skip)
@@ -3289,7 +3289,7 @@ index 3537d3e..5430506 100644
 +		// ps2-native-recomp: a 3D triangle wholly off the picture still casts a shadow onto what is on it (PS2_SHADOW_MAP)
 +		if constexpr (primclass == GS_TRIANGLE_CLASS)
 +		{
-+			if (test && s_offscreen_triangle && m_context->TEST.ZTE && m_context->TEST.ZTST >= ZTST_GEQUAL && !m_context->ZBUF.ZMSK)
++			if (test && s_offscreen_triangle && m_context->TEST.ZTE && m_context->TEST.ZTST >= ZTST_GEQUAL && !m_context->ZBUF.ZMSK && !AddsLight())
 +			{
 +				const GSVertex* v = vtx_buff.buff;
 +				if constexpr (prim == GS_TRIANGLEFAN)
@@ -3302,7 +3302,7 @@ index 3537d3e..5430506 100644
  
  	if (skip != 0)
 diff --git a/pcsx2-gs/pcsx2/GS/GSState.h b/pcsx2-gs/pcsx2/GS/GSState.h
-index 5b31a59..88f2e02 100644
+index 5b31a59..dfb4584 100644
 --- a/pcsx2-gs/pcsx2/GS/GSState.h
 +++ b/pcsx2-gs/pcsx2/GS/GSState.h
 @@ -282,6 +282,7 @@ public:
@@ -3313,13 +3313,15 @@ index 5b31a59..88f2e02 100644
  	const GIFRegPRIM* PRIM = nullptr;
  	GSPrivRegSet* m_regs = nullptr;
  	GSLocalMemory m_mem;
-@@ -323,6 +324,10 @@ public:
+@@ -323,6 +324,12 @@ public:
  	GSPerfMon m_perfmon_frame; // Track stat across a frame.
  	GSPerfMon m_perfmon_draw;  // Track stat across a draw.
  
 +	/// ps2-native-recomp (PS2_SHADOW_MAP): called with each depth-writing triangle the scissor test drops (wholly off the picture), so
 +	/// things just outside the view still cast shadows. Null when off.
 +	static inline void (*s_offscreen_triangle)(const GSVertex& a, const GSVertex& b, const GSVertex& c) = nullptr;
++	// ps2-native-recomp: what is drawn now is added to the picture (or taken from it) and leaves all of that in place: light, not a thing
++	__fi bool AddsLight() const { return PRIM->ABE && m_context->ALPHA.D == 1 && (m_context->ALPHA.A == 2 || m_context->ALPHA.B == 2); }
 +
  	static constexpr u32 STATE_VERSION = 9;
  
@@ -4452,10 +4454,10 @@ index 0000000..af181ff
 +	96,128,252,80,12,185,144,11,141,80,234,140,24,36,0,8,130,1,242,67,49,228,66,46,100,66,1,2,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..25ee5ad 100644
+index 98483f2..bdb8d46 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-@@ -2,7 +2,22 @@
+@@ -2,7 +2,24 @@
  // SPDX-License-Identifier: GPL-3.0+
  
  #include "GS/Renderers/HW/GSRendererHW.h"
@@ -4468,6 +4470,8 @@ index 98483f2..25ee5ad 100644
 +#include <fstream>
 +#include <iterator>
 +#include <map>
++#include <memory>
++#include <mutex>
 +#include <set>
 +#include <string>
 +#include <unordered_map>
@@ -4478,7 +4482,7 @@ index 98483f2..25ee5ad 100644
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -41,6 +56,11 @@ void GSRendererHW::SetTCOffset()
+@@ -41,6 +58,11 @@ void GSRendererHW::SetTCOffset()
  	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
  }
  
@@ -4490,7 +4494,7 @@ index 98483f2..25ee5ad 100644
  GSRendererHW::~GSRendererHW()
  {
  	g_texture_cache.reset();
-@@ -48,6 +68,7 @@ GSRendererHW::~GSRendererHW()
+@@ -48,6 +70,7 @@ GSRendererHW::~GSRendererHW()
  
  void GSRendererHW::Destroy()
  {
@@ -4498,7 +4502,7 @@ index 98483f2..25ee5ad 100644
  	g_texture_cache->RemoveAll(true, true, true);
  	GSRenderer::Destroy();
  }
-@@ -84,6 +105,7 @@ void GSRendererHW::Reset(bool hardware_reset)
+@@ -84,6 +107,7 @@ void GSRendererHW::Reset(bool hardware_reset)
  		g_texture_cache->ReadbackAll();
  
  	g_texture_cache->RemoveAll(true, true, true);
@@ -4506,7 +4510,7 @@ index 98483f2..25ee5ad 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +117,2418 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +119,2726 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -4591,7 +4595,7 @@ index 98483f2..25ee5ad 100644
 +		float view[16] = {}, proj[16] = {}, screen[16] = {}, light[4] = {};
 +		u32 lamp_count = 0;
 +		float lamps[8][8] = {}; // position in the world, reach, colour, strength
-+		float water[8] = {};    // 1 when set, how much more red, green and blue the water takes out, factors for absorption, murk, murk
++		float water[8] = {};    // 1 and the mission's number (from 1) when set, how much more red, green and blue the water takes out, factors for absorption, murk, murk
 +		                        // distance and world caustics (scene.txt "water", by mission)
 +		float player[16] = {}; // the player's matrix (rows: its axes, then its position; scene.txt "player")
 +		bool player_ok = false;
@@ -4861,6 +4865,7 @@ index 98483f2..25ee5ad 100644
 +		// the maps: n x n heights each, wrapping around; the window is the world's texels gx to gx + n - 1 (u = texel * that). The first
 +		// reaches far (PS2_SHADOW_MAP_SIZE, _RANGE); the second, when PS2_SHADOW_NEAR is set, is a finer one close to the camera.
 +		float zmax = 0.0f;                    // the farthest corner captured this frame, in the camera's frame
++		float world[3][3] = {};               // the axes in the world (rows u, v, h)
 +		float player[3] = {};                 // the player's sub in the map's frame (u, v, h), when player_ok
 +		bool player_ok = false;
 +		std::vector<float> player_tris;       // this frame's triangles of draws wholly around the player (PS2_SHADOW_PLAYER)
@@ -4931,8 +4936,11 @@ index 98483f2..25ee5ad 100644
 +	// the water's steady colour (ps_waterprobe), one pixel kept from frame to frame
 +	GSTexture* s_water_colour = nullptr;
 +
++	void SceneRest(); // what is known of the place, below
++
 +	void ReleaseEnvironment()
 +	{
++		SceneRest();
 +		if (s_env && g_gs_device)
 +			g_gs_device->Recycle(s_env);
 +		s_env = nullptr;
@@ -5007,6 +5015,8 @@ index 98483f2..25ee5ad 100644
 +		float e2[3] = {sun[1] * e1[2] - sun[2] * e1[1], sun[2] * e1[0] - sun[0] * e1[2], sun[0] * e1[1] - sun[1] * e1[0]};
 +		Normalize(e2);
 +		const float* dirs[3] = {e1, e2, sun};
++		for (int k = 0; k < 3; k++)
++			std::copy_n(dirs[k], 3, s_shadow.world[k]);
 +		const double t[3] = {v[12], v[13], v[14]};
 +		for (int k = 0; k < 3; k++)
 +		{
@@ -5412,7 +5422,7 @@ index 98483f2..25ee5ad 100644
 +		return same + over < 100 || over <= same;
 +	}
 +
-+	void ShadowRaster(int which, int n, float texel, int gx, int gy, const std::vector<float>& tris, const ShadowMapState::View& view, bool reset)
++	void ShadowRaster(int which, int n, float texel, int gx, int gy, const std::vector<float>& tris, const ShadowMapState::View& view, bool reset, bool exact)
 +	{
 +		ShadowMapState::Layer& m = s_shadow.layer[which];
 +		const auto started = std::chrono::steady_clock::now();
@@ -5521,7 +5531,16 @@ index 98483f2..25ee5ad 100644
 +					const bool touched = srow[cell] == frame;
 +					float result;
 +					int kind = 0;
-+					if (old <= kNoHeight)
++					if (exact)
++					{
++						// everything that casts a shadow here is in the triangles, seen or not: the map is what they say
++						result = touched ? drow[cell] : kNoHeight;
++						if (result == old || (result > kNoHeight && old > kNoHeight && std::fabs(result - old) < 0.01f))
++							continue;
++						kind = old <= kNoHeight ? 0 : touched ? 1 : 3;
++						lrow[cell] = 0;
++					}
++					else if (old <= kNoHeight)
 +					{
 +						if (!touched)
 +							continue;
@@ -5771,39 +5790,250 @@ index 98483f2..25ee5ad 100644
 +		return tex;
 +	}
 +
-+	// The scene's triangles for rays (PS2_RAY_SHADOWS), in the sun's frame (u, v, h) like the map: this picture's, and those from before that
-+	// it does not hold. A kept one within the picture is let go when it would be drawn if it still stood there: the camera is on the side it
-+	// was seen from (each is kept with its corners in the order that has its normal toward the camera that saw it), or sees past it. One seen
-+	// from its other side stays, as the game leaves such faces out (a roof from below), if it had stood still: a moving thing's would trail
-+	// behind it. What the clipper cut is never kept.
-+	struct RayStore
++	// What stands still in the place, from the game's own models (GSSetPlace), in the sun's frame (u, v, h): all of it, always, wherever
++	// the camera looks. The map and the rays take these and not what the game drew of them, which is out by a unit here and there and is
++	// only there when the camera could see it.
++	struct PlaceStore
 +	{
-+		std::vector<float> kept; // ten floats each: the corners, how many pictures it has stood still
-+		std::vector<float> all;
-+		std::unordered_map<u64, u8> stood, before; // by a triangle's middle, to two units
-+		std::unordered_map<u64, u8> whole;         // those of this picture's that lie wholly within what it holds
-+		std::vector<u8> ages;      // of this picture's triangles
-+		bool fresh = false; // all has changed since the card last got it
-+		double ms = 0.0;    // how long the last picture's took
-+		u32 reports = 0;
-+	} s_rays;
++		std::shared_ptr<const std::vector<float>> source; // in the world; the one the rest was made from
++		float axes[9] = {};
++		std::vector<float> triangles;
++		std::unordered_multimap<u64, u32> index; // by a triangle's middle, to four units
++		std::unordered_map<u64, std::vector<u32>> over; // by the squares of 64 units across the sunlight that a triangle lies over
++	} s_place;
++	u64 PlaceSquare(int u, int v) { return static_cast<u64>(static_cast<u32>(u)) << 32 | static_cast<u32>(v); }
++	std::mutex s_place_lock;
++	std::shared_ptr<const std::vector<float>> s_place_now; // under the lock: the newest from the game
 +
-+	void RayKeep(const std::vector<float>& tris, const ShadowMapState::View& view, bool afresh)
++	// What the game drew that is not of the place (what moves, and what the lists do not have), and what of that stood still for a while:
++	// it is known from then on, wherever the camera looks, until the camera is near and sees past the place where it stood. For a game
++	// without lists that is everything.
++	struct KnownTriangle
 +	{
-+		RayStore& r = s_rays;
-+		const auto started = std::chrono::steady_clock::now();
-+		if (afresh)
++		float t[9];      // the corners, in the order that has the normal toward the camera that saw it
++		float far = 0;   // how far away it was when these were taken: nearer is more exact
++		u32 seen = 0;    // the frame it was last drawn in
++		u8 stood = 0;    // in how many frames it has been drawn at this place
++		u8 gone = 0;     // in how many frames in a row the camera has seen past it
++		bool coarse = false; // a rougher model for a distance, not drawn from near
++	};
++	struct SceneStore
++	{
++		std::vector<KnownTriangle> known;
++		std::unordered_multimap<u64, u32> index; // by a triangle's middle, to four units
++		std::vector<float> all;                  // what there is for this frame: drawn, and known but not drawn
++		std::vector<float> fresh;                // the same for the card (rays), taken when it changes
++		bool newer = false;                      // fresh has not gone to the card yet
++		u32 frame = 0;
++		int mission = -1;
++		size_t extra = 0; // how many of all are not drawn
++		size_t of_place = 0; // how many of the drawn are the place's
++		double ms = 0.0;
++		u32 reports = 0;
++	} s_known;
++
++	u64 KnownKey(float u, float v, float h)
++	{
++		const auto part = [](float x) { return static_cast<u64>(static_cast<s64>(std::floor(x * 0.25f)) & 0x1FFFFF); };
++		return part(u) | part(v) << 21 | part(h) << 42;
++	}
++	u64 KnownKey(const float* t)
++	{
++		return KnownKey((t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f);
++	}
++
++	void SceneIndex()
++	{
++		s_known.index.clear();
++		s_known.index.reserve(s_known.known.size() * 2);
++		for (u32 i = 0; i < s_known.known.size(); i++)
++			s_known.index.emplace(KnownKey(s_known.known[i].t), i);
++	}
++
++	// the place as the game has it now, in the sun's frame. True when there is one
++	bool PlaceTake(const float world[3][3])
++	{
++		std::shared_ptr<const std::vector<float>> now;
 +		{
-+			r.kept.clear();
-+			r.stood.clear();
++			std::lock_guard<std::mutex> hold(s_place_lock);
++			now = s_place_now;
 +		}
++		PlaceStore& p = s_place;
++		if (now != p.source || std::memcmp(p.axes, world, sizeof(p.axes)) != 0)
++		{
++			p.source = now;
++			std::memcpy(p.axes, world, sizeof(p.axes));
++			p.triangles.clear();
++			p.index.clear();
++			p.over.clear();
++			if (now)
++			{
++				const std::vector<float>& w = *now;
++				p.triangles.resize(w.size());
++				for (size_t i = 0; i + 3 <= w.size(); i += 3)
++					for (int a = 0; a < 3; a++)
++						p.triangles[i + a] = w[i] * world[a][0] + w[i + 1] * world[a][1] + w[i + 2] * world[a][2];
++				p.index.reserve(w.size() / 9 * 2);
++				for (size_t i = 0; i + 9 <= w.size(); i += 9)
++				{
++					const float* const t = p.triangles.data() + i;
++					p.index.emplace(KnownKey(t), static_cast<u32>(i / 9));
++					const auto [ulo, uhi] = std::minmax({t[0], t[3], t[6]});
++					const auto [vlo, vhi] = std::minmax({t[1], t[4], t[7]});
++					const auto square = [](float x) { return static_cast<int>(std::floor(x / 64.0f)); };
++					if (uhi - ulo > 8000.0f || vhi - vlo > 8000.0f)
++						continue;
++					for (int u = square(ulo - 4.0f); u <= square(uhi + 4.0f); u++)
++						for (int v = square(vlo - 4.0f); v <= square(vhi + 4.0f); v++)
++						{
++							// not the squares its bounds reach but it does not
++							if (uhi - ulo > 128.0f && vhi - vlo > 128.0f)
++							{
++								const float cu = u * 64.0f + 32.0f, cv = v * 64.0f + 32.0f;
++								const float area = (t[3] - t[0]) * (t[7] - t[1]) - (t[6] - t[0]) * (t[4] - t[1]);
++								bool out = false;
++								for (int e = 0; e < 3 && !out; e++)
++								{
++									const float* const a = t + e * 3;
++									const float* const b = t + (e + 1) % 3 * 3;
++									const float du = b[0] - a[0], dv = b[1] - a[1];
++									const float side = (du * (cv - a[1]) - dv * (cu - a[0])) * (area < 0.0f ? -1.0f : 1.0f);
++									out = side < -(std::fabs(du) + std::fabs(dv)) * 40.0f;
++								}
++								if (out)
++									continue;
++							}
++							p.over[PlaceSquare(u, v)].push_back(static_cast<u32>(i / 9));
++						}
++				}
++			}
++		}
++		return !p.triangles.empty();
++	}
++
++	float PointTriangle2(const float* p, const float* t)
++	{
++		// the squared distance from a point to a triangle
++		const auto dot = [](const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
++		float ab[3], ac[3], ap[3], bp[3], cp[3];
++		for (int k = 0; k < 3; k++)
++		{
++			ab[k] = t[3 + k] - t[k];
++			ac[k] = t[6 + k] - t[k];
++			ap[k] = p[k] - t[k];
++			bp[k] = p[k] - t[3 + k];
++			cp[k] = p[k] - t[6 + k];
++		}
++		const auto off = [&](float v, float w) {
++			float d = 0.0f;
++			for (int k = 0; k < 3; k++)
++			{
++				const float x = ap[k] - ab[k] * v - ac[k] * w;
++				d += x * x;
++			}
++			return d;
++		};
++		const float d1 = dot(ab, ap), d2 = dot(ac, ap);
++		if (d1 <= 0.0f && d2 <= 0.0f)
++			return off(0.0f, 0.0f);
++		const float d3 = dot(ab, bp), d4 = dot(ac, bp);
++		if (d3 >= 0.0f && d4 <= d3)
++			return off(1.0f, 0.0f);
++		const float vc = d1 * d4 - d3 * d2;
++		if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f)
++			return off(d1 / (d1 - d3), 0.0f);
++		const float d5 = dot(ab, cp), d6 = dot(ac, cp);
++		if (d6 >= 0.0f && d5 <= d6)
++			return off(0.0f, 1.0f);
++		const float vb = d5 * d2 - d1 * d6;
++		if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f)
++			return off(0.0f, d2 / (d2 - d6));
++		const float va = d3 * d6 - d5 * d4;
++		if (va <= 0.0f && d4 - d3 >= 0.0f && d5 - d6 >= 0.0f)
++		{
++			const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
++			return off(1.0f - w, w);
++		}
++		const float all = va + vb + vc;
++		return all != 0.0f ? off(vb / all, vc / all) : 1.0e30f;
++	}
++
++	// Whether a triangle lies on what stands in the place: a piece the game's clipper cut off one of its triangles at the edge of the view
++	// or before the camera. Taken for a thing of its own, a unit off, it laid stripes of shadow over a wall that the sunlight grazes.
++	bool PlacePiece(const float* t, float much)
++	{
++		const float middle[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
++		for (int c = 0; c < 4; c++)
++		{
++			float p[3];
++			for (int k = 0; k < 3; k++)
++				p[k] = c == 3 ? middle[k] : t[c * 3 + k] * 0.95f + middle[k] * 0.05f;
++			const auto at = s_place.over.find(PlaceSquare(static_cast<int>(std::floor(p[0] / 64.0f)), static_cast<int>(std::floor(p[1] / 64.0f))));
++			if (at == s_place.over.end())
++				return false;
++			bool on = false;
++			for (const u32 i : at->second)
++				if (PointTriangle2(p, s_place.triangles.data() + static_cast<size_t>(i) * 9) < much * much)
++				{
++					on = true;
++					break;
++				}
++			if (!on)
++				return false;
++		}
++		return true;
++	}
++
++	// what is a triangle's number in index (its corners in any order, out by a little more the farther it was seen from: slack for its
++	// middle, much for its corners), or -1
++	template <typename Corners>
++	int SceneFind(const std::unordered_multimap<u64, u32>& index, const float* t, float slack, const Corners& corners)
++	{
++		const float m[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
++		u64 last = ~0ull;
++		for (int c = 0; c < 8; c++)
++		{
++			const u64 at = KnownKey(m[0] + (c & 1 ? slack : -slack), m[1] + (c & 2 ? slack : -slack), m[2] + (c & 4 ? slack : -slack));
++			if (at == last)
++				continue;
++			last = at;
++			for (auto [i, end] = index.equal_range(at); i != end; ++i)
++			{
++				float much = 0.0f;
++				const float* const one = corners(i->second, much);
++				const auto same = [&](int a, int b) {
++					return std::fabs(t[a * 3] - one[b * 3]) < much && std::fabs(t[a * 3 + 1] - one[b * 3 + 1]) < much && std::fabs(t[a * 3 + 2] - one[b * 3 + 2]) < much;
++				};
++				static constexpr int kOrders[6][3] = {{0, 1, 2}, {1, 2, 0}, {2, 0, 1}, {0, 2, 1}, {2, 1, 0}, {1, 0, 2}};
++				for (const auto& o : kOrders)
++					if (same(0, o[0]) && same(1, o[1]) && same(2, o[2]))
++						return static_cast<int>(i->second);
++			}
++		}
++		return -1;
++	}
++
++	// all there is for this frame's map and rays. True when the place is whole (its models are known)
++	bool SceneKeep(const std::vector<float>& tris, const ShadowMapState::View& view, bool afresh, int mission, const float world[3][3], bool for_rays)
++	{
++		SceneStore& k = s_known;
++		const auto started = std::chrono::steady_clock::now();
++		if (afresh || mission != k.mission)
++		{
++			k.known.clear();
++			k.index.clear();
++			k.mission = mission;
++		}
++		k.frame++;
++		const bool whole_place = PlaceTake(world);
 +		// how far out of the picture its triangles are whole
 +		static const float band = [] {
 +			const char* text = std::getenv("PS2_VU1_GUARD_BAND");
 +			const float b = text ? std::strtof(text, nullptr) : 1.0f;
 +			return b >= 4.0f ? 3.8f : b > 1.0f ? b * 0.95f : 0.95f;
 +		}();
-+		constexpr float kReach = 5000.0f; // farther than this from the camera across the sunlight, a triangle is let go
++		constexpr float kReach = 5000.0f; // farther than this from the camera across the sunlight, a triangle does not matter
++		constexpr float kNear = 1500.0f;  // how near a thing must be to count as gone when it is not drawn: the game leaves out what is far
 +		const auto cam = [&](const float* c, float* o) {
 +			const float d[3] = {c[0] - view.off[0], c[1] - view.off[1], c[2] - view.off[2]};
 +			for (int a = 0; a < 3; a++)
@@ -5818,95 +6048,158 @@ index 98483f2..25ee5ad 100644
 +			return (a[1] * b[2] - a[2] * b[1]) * (view.off[0] - t[0]) + (a[2] * b[0] - a[0] * b[2]) * (view.off[1] - t[1]) +
 +			       (a[0] * b[1] - a[1] * b[0]) * (view.off[2] - t[2]) >= 0.0f;
 +		};
-+		const auto past = [&](const float* t) { // the camera sees past its middle
-+			const float m[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
-+			float p[3];
-+			cam(m, p);
-+			if (!within(p, 0.95f))
-+				return false;
-+			const int x = std::clamp(static_cast<int>((p[0] * view.px / p[2] * 0.5f + 0.5f) * ShadowSight::W), 0, ShadowSight::W - 1);
-+			const int y = std::clamp(static_cast<int>((p[1] * view.py / p[2] * 0.5f + 0.5f) * ShadowSight::H), 0, ShadowSight::H - 1);
-+			return s_sight.nearest[static_cast<size_t>(y) * ShadowSight::W + x] * (p[2] * 1.01f + 3.0f) < 1.0f;
++		const auto find = [&](const float* t, float z) {
++			return SceneFind(k.index, t, std::min(1.0f + 0.0008f * z, 1.9f), [&](u32 i, float& much) {
++				much = 1.0f + 0.002f * std::max(z, k.known[i].far);
++				return k.known[i].t;
++			});
 +		};
-+		// a triangle's middle, to two units; looked for with some slack, as a place out by a little may fall in the next square
-+		const auto key = [](float u, float v, float h) {
-+			const auto part = [](float x) { return static_cast<u64>(static_cast<s64>(std::floor(x * 0.5f)) & 0x1FFFFF); };
-+			return part(u) | part(v) << 21 | part(h) << 42;
-+		};
-+		const auto find = [&](const std::unordered_map<u64, u8>& in, const float* t, float slack) {
-+			const float m[3] = {(t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f};
-+			int age = -1;
-+			u64 last = ~0ull;
-+			for (int k = 0; k < 8; k++)
-+				if (const u64 at = key(m[0] + (k & 1 ? slack : -slack), m[1] + (k & 2 ? slack : -slack), m[2] + (k & 4 ? slack : -slack)); at != last)
-+				{
-+					last = at;
-+					if (const auto was = in.find(at); was != in.end())
-+						age = std::max<int>(age, was->second);
-+				}
-+			return age;
-+		};
-+		r.before.swap(r.stood);
-+		r.stood.clear();
-+		r.ages.clear();
-+		r.whole.clear();
-+		r.all.clear();
++		k.all.clear();
++		size_t of_place = 0;
++		if (whole_place)
++		{
++			const std::vector<float>& t = s_place.triangles;
++			for (size_t i = 0; i + 9 <= t.size(); i += 9)
++			{
++				const auto [ulo, uhi] = std::minmax({t[i], t[i + 3], t[i + 6]});
++				const auto [vlo, vhi] = std::minmax({t[i + 1], t[i + 4], t[i + 7]});
++				if (uhi > view.off[0] - kReach && ulo < view.off[0] + kReach && vhi > view.off[1] - kReach && vlo < view.off[1] + kReach)
++					k.all.insert(k.all.end(), t.begin() + i, t.begin() + i + 9);
++			}
++		}
++		constexpr size_t kMost = 400000;
 +		for (size_t i = 0; i + 9 <= tris.size(); i += 9)
 +		{
 +			const float* const t = tris.data() + i;
-+			const u8 age = static_cast<u8>(std::min(find(r.before, t, 0.4f) + 1, 255));
-+			r.ages.push_back(age);
-+			u8& now = r.stood[key((t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f)];
-+			now = std::max(now, age);
 +			float p[3][3];
-+			for (int k = 0; k < 3; k++)
-+				cam(t + k * 3, p[k]);
-+			if (within(p[0], band) && within(p[1], band) && within(p[2], band))
-+				r.whole[key((t[0] + t[3] + t[6]) / 3.0f, (t[1] + t[4] + t[7]) / 3.0f, (t[2] + t[5] + t[8]) / 3.0f)] = age;
++			for (int c = 0; c < 3; c++)
++				cam(t + c * 3, p[c]);
++			const float z = std::max({p[0][2], p[1][2], p[2][2]});
++			const bool whole = within(p[0], band) && within(p[1], band) && within(p[2], band);
++			if (whole_place && (SceneFind(s_place.index, t, std::min(1.0f + 0.0008f * z, 1.9f), [&](u32 n, float& much) {
++					much = 2.0f + 0.003f * z;
++					return s_place.triangles.data() + static_cast<size_t>(n) * 9;
++				}) >= 0 || PlacePiece(t, 2.0f + 0.003f * z)))
++			{
++				of_place++;
++				continue;
++			}
++			const int at = find(t, z);
++			if (at < 0 || !whole_place || k.known[at].stood + 1 < kStood)
++				k.all.insert(k.all.end(), t, t + 9);
++			if (at >= 0)
++			{
++				KnownTriangle& one = k.known[at];
++				if (one.seen != k.frame)
++				{
++					one.seen = k.frame;
++					one.gone = 0;
++					if (one.stood < 255)
++						one.stood++;
++				}
++				if (whole && z < 0.7f * one.far) // the same place to within a unit or two: its square in the index may be the next one, which find() allows for
++				{
++					std::copy_n(t, 9, one.t);
++					if (!toward(one.t))
++						for (int c = 0; c < 3; c++)
++							std::swap(one.t[3 + c], one.t[6 + c]);
++					one.far = z;
++				}
++				continue;
++			}
++			if (!whole || k.known.size() >= kMost)
++				continue;
++			KnownTriangle one;
++			std::copy_n(t, 9, one.t);
++			if (!toward(one.t))
++				for (int c = 0; c < 3; c++)
++					std::swap(one.t[3 + c], one.t[6 + c]);
++			one.far = z;
++			one.seen = k.frame;
++			one.stood = 1;
++			k.index.emplace(KnownKey(one.t), static_cast<u32>(k.known.size()));
++			k.known.push_back(one);
 +		}
-+		size_t out = 0;
-+		for (size_t i = 0; i + 10 <= r.kept.size(); i += 10)
++		bool removed = false;
++		k.extra = 0;
++		for (KnownTriangle& one : k.known)
 +		{
-+			const float* const t = r.kept.data() + i;
++			if (one.seen == k.frame)
++			{
++				// what stands still goes in as it was seen best, not as it was drawn this time: a unit up or down from one frame to the
++				// next makes its shadow's edge crawl
++				if (whole_place && one.stood >= kStood)
++					k.all.insert(k.all.end(), one.t, one.t + 9);
++				continue;
++			}
++			const float* const t = one.t;
++			const bool still = one.stood >= kStood;
++			if (!still && k.frame - one.seen > 2)
++			{
++				one.gone = 255; // it moved, or was there for a moment
++				removed = true;
++				continue;
++			}
 +			if (std::fabs(t[0] - view.off[0]) > kReach || std::fabs(t[1] - view.off[1]) > kReach)
 +				continue;
-+			// drawn again: the new one is the better one (seen from far off, a place is out by a unit or so, and a piece of ground a little
-+			// over the same piece of ground shades it)
-+			const bool again = find(r.stood, t, 1.0f) >= 0;
-+			if (again && find(r.whole, t, 1.0f) >= 0)
++			float p[3][3], m[3];
++			for (int c = 0; c < 3; c++)
++				cam(t + c * 3, p[c]);
++			for (int c = 0; c < 3; c++)
++				m[c] = (p[0][c] + p[1][c] + p[2][c]) / 3.0f;
++			// it would be drawn now if it stood there: is something else there, or does the camera see past it?
++			if (within(p[0], 0.9f) && within(p[1], 0.9f) && within(p[2], 0.9f))
++			{
++				const int x = std::clamp(static_cast<int>((m[0] * view.px / m[2] * 0.5f + 0.5f) * ShadowSight::W), 0, ShadowSight::W - 1);
++				const int y = std::clamp(static_cast<int>((m[1] * view.py / m[2] * 0.5f + 0.5f) * ShadowSight::H), 0, ShadowSight::H - 1);
++				const bool past = s_sight.nearest[static_cast<size_t>(y) * ShadowSight::W + x] * (m[2] * 1.01f + 3.0f) < 1.0f;
++				if (past && m[2] < kNear)
++				{
++					if (++one.gone >= 4)
++					{
++						one.gone = 255;
++						removed = true;
++						continue;
++					}
++				}
++				else
++					one.gone = 0;
++				if (!past && !one.coarse && toward(t) && m[2] < 0.7f * one.far)
++				{
++					// from this side it was drawn from farther away, and now another shape is in its place
++					one.coarse = true;
++				}
++			}
++			if (one.coarse)
 +				continue;
-+			float p[3][3];
-+			for (int k = 0; k < 3; k++)
-+				cam(t + k * 3, p[k]);
-+			if (!again && within(p[0], band) && within(p[1], band) && within(p[2], band) && (toward(t) || t[9] < kStood || past(t)))
-+				continue;
-+			if (!again) // else drawn, but reaching out of the picture: kept for when it is not, and not twice now
-+				r.all.insert(r.all.end(), t, t + 9);
-+			if (out != i)
-+				std::memmove(r.kept.data() + out, t, 10 * sizeof(float));
-+			out += 10;
++			k.all.insert(k.all.end(), t, t + 9);
++			k.extra++;
 +		}
-+		r.kept.resize(out);
-+		r.all.insert(r.all.end(), tris.begin(), tris.end());
-+		// this picture's own, to keep
-+		constexpr size_t kMost = 10 * 400000;
-+		for (size_t i = 0; i + 9 <= tris.size() && r.kept.size() < kMost; i += 9)
++		if (removed)
 +		{
-+			const float* const t = tris.data() + i;
-+			float p[3][3];
-+			for (int k = 0; k < 3; k++)
-+				cam(t + k * 3, p[k]);
-+			if (!within(p[0], band) || !within(p[1], band) || !within(p[2], band))
-+				continue;
-+			const size_t n = r.kept.size();
-+			r.kept.insert(r.kept.end(), t, t + 9);
-+			r.kept.push_back(static_cast<float>(r.ages[i / 9]));
-+			if (!toward(t))
-+				for (int k = 0; k < 3; k++)
-+					std::swap(r.kept[n + 3 + k], r.kept[n + 6 + k]);
++			std::erase_if(k.known, [](const KnownTriangle& one) { return one.gone == 255; });
++			SceneIndex();
 +		}
-+		r.fresh = true;
-+		r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++		if (for_rays)
++		{
++			k.fresh = k.all;
++			k.newer = true;
++		}
++		k.of_place = of_place;
++		k.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
++		static const bool log = std::getenv("PS2_SHADOW_MAP_LOG") != nullptr;
++		if (log)
++			std::fprintf(stderr, "[scene now] picture %u: %zu of the place, %zu of the drawn %zu are its own, %zu others known, %zu of them added, %.1f ms\n", s_scene.frames,
++				s_place.triangles.size() / 9, of_place, tris.size() / 9, k.known.size(), k.extra, k.ms);
++		return whole_place;
++	}
++
++	// The renderer goes, or starts anew: the card gets everything again
++	void SceneRest()
++	{
++		if (s_shadow.job.valid())
++			s_shadow.job.wait();
++		s_known.newer = !s_known.fresh.empty();
 +	}
 +
 +	// Starts drawing this frame's triangles into the map (after the map was uploaded for this frame).
@@ -5976,10 +6269,22 @@ index 98483f2..25ee5ad 100644
 +		// a long gap without a map (a menu, a load, another mission): start the map afresh
 +		const bool reset = s_scene.frames - m.last_start > 30;
 +		m.last_start = s_scene.frames;
++		// seen from above the sea (this game's height grows downward) most of what is drawn is the waves, twenty thousand triangles that
++		// never lie still: some were taken for things that stand there, and shaded the seabed after the next dive. The place is known
++		// without them
++		if (m.axis[0][3] * m.world[0][1] + m.axis[1][3] * m.world[1][1] + m.axis[2][3] * m.world[2][1] < 0.0f)
++		{
++			std::lock_guard<std::mutex> hold(s_place_lock);
++			if (s_place_now && !s_place_now->empty())
++				m.tris.clear();
++		}
 +		m.work.swap(m.tris);
 +		m.tris.clear();
 +		const bool rays = sw.ray_shadows > 0 && g_gs_device->HasRays() && view.ok;
-+		m.job = std::async(std::launch::async, [plan, with_near, view, reset, rays]() {
++		std::array<float, 9> axes;
++		std::memcpy(axes.data(), m.world, sizeof(m.world));
++		const int mission = s_scene.water[0] >= 1.0f ? static_cast<int>(s_scene.water[0] + 0.5f) - 2 : -1;
++		m.job = std::async(std::launch::async, [plan, with_near, view, reset, rays, axes, mission]() {
 +			// one that does not is left out; when the next ones do not either, the place is another one
 +			const bool agrees = reset || ShadowAgrees(s_shadow.work, s_shadow.layer[0]);
 +			s_shadow.astray = agrees ? 0 : s_shadow.astray + 1;
@@ -5988,11 +6293,12 @@ index 98483f2..25ee5ad 100644
 +			const bool afresh = reset || !agrees;
 +			s_shadow.astray = 0;
 +			ShadowSee(s_shadow.work, view);
-+			if (rays)
-+				RayKeep(s_shadow.work, view, afresh);
-+			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_shadow.work, view, afresh);
++			float world[3][3];
++			std::memcpy(world, axes.data(), sizeof(world));
++			const bool exact = SceneKeep(s_shadow.work, view, afresh, mission, world, rays);
++			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_known.all, view, afresh, exact);
 +			if (with_near)
-+				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_shadow.work, view, afresh);
++				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_known.all, view, afresh, exact);
 +		});
 +	}
 +} // namespace
@@ -6213,16 +6519,16 @@ index 98483f2..25ee5ad 100644
 +				c[29] = step;
 +				// by rays when asked for and possible, else from the map
 +				bool rays = false;
-+				if (sw.ray_shadows > 0 && g_gs_device->HasRays() && (s_shadow.busy || !s_rays.all.empty()))
++				if (sw.ray_shadows > 0 && g_gs_device->HasRays() && (s_shadow.busy || !s_known.fresh.empty()))
 +				{
 +					const bool mine = s_shadow.player_ok && !s_shadow.player_tris.empty() && s_shadow.frame == s_scene.picture;
-+					const bool newer = !s_shadow.busy && s_rays.fresh; // while the next is being put together, the card's own
-+					rays = g_gs_device->SetRayScene(newer ? s_rays.all.data() : nullptr, newer ? static_cast<u32>(s_rays.all.size() / 9) : 0,
++					const bool newer = !s_shadow.busy && s_known.newer; // while the next is being put together, the card's own
++					rays = g_gs_device->SetRayScene(newer ? s_known.fresh.data() : nullptr, newer ? static_cast<u32>(s_known.fresh.size() / 9) : 0,
 +						mine ? s_shadow.player_tris.data() : nullptr, mine ? static_cast<u32>(s_shadow.player_tris.size() / 9) : 0);
 +					if (rays)
 +					{
 +						if (newer)
-+							s_rays.fresh = false;
++							s_known.newer = false;
 +						float q[32] = {};
 +						std::memcpy(q, c, 8 * sizeof(float));
 +						for (int k = 0; k < 3; k++)
@@ -6236,9 +6542,6 @@ index 98483f2..25ee5ad 100644
 +						q[25] = 0.04f * sw.shadow_softness;
 +						q[26] = 0.5f;
 +						g_gs_device->DoRayShadow(depth, target, q);
-+						if (++s_rays.reports == 30 || s_rays.reports % 3600 == 0 && !s_shadow.busy)
-+							std::fprintf(stderr, "[rays] %zu triangles, %zu of them kept from before, put together in %.1f ms\n", s_rays.all.size() / 9,
-+								s_rays.all.size() / 9 - s_shadow.work.size() / 9, s_rays.ms);
 +					}
 +				}
 +				if (!rays)
@@ -6289,6 +6592,8 @@ index 98483f2..25ee5ad 100644
 +				{
 +					std::fprintf(stderr, "[shadow map] %d texels, %zu triangles, drawn in %.1f ms; frames waited %.2f ms each; %.2f MB a frame to the GPU\n",
 +						m.n, m.triangles, m.ms, st.waited_ms / std::max(report_bytes_frames, 1u), report_bytes / std::max(report_bytes_frames, 1u) / 1048576.0);
++					if (!st.busy)
++						std::fprintf(stderr, "[scene] %zu triangles of the place, %zu of the picture's %zu are its own; %zu others known, %zu of them added, %.1f ms\n", s_place.triangles.size() / 9, s_known.of_place, s_shadow.work.size() / 9, s_known.known.size(), s_known.extra, s_known.ms);
 +					st.waited_ms = 0.0;
 +					report_bytes = 0.0;
 +					report_bytes_frames = 0;
@@ -6593,6 +6898,13 @@ index 98483f2..25ee5ad 100644
 +	s_smooth_vsyncs = vsyncs;
 +	if (on)
 +		s_scene.frames = static_cast<u32>(vsyncs);
++}
++
++void GSSetPlace(const float* triangles, u32 count)
++{
++	auto now = std::make_shared<const std::vector<float>>(triangles, triangles + static_cast<size_t>(count) * 9);
++	std::lock_guard<std::mutex> hold(s_place_lock);
++	s_place_now = std::move(now);
 +}
 +
 +void GSSetSceneInfo(const float* data, u32 count)
@@ -6925,7 +7237,7 @@ index 98483f2..25ee5ad 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7562,158 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7872,161 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -6935,11 +7247,14 @@ index 98483f2..25ee5ad 100644
 +		                   m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL && !m_cached_ctx.ZBUF.ZMSK;
 +		if (scene)
 +		{
-+			if (!s_ao.done && Switches().shadow_map && Switches().shadows > 0.0f)
++			// light added to the picture (this game's beams from the surface, three that follow the player and leap ahead as it goes) shades
++			// nothing: they laid shadows the size of a building that came and went from one frame to the next
++			if (!s_ao.done && Switches().shadow_map && Switches().shadows > 0.0f && !AddsLight())
 +			{
 +				ShadowCapture(m_vertex->buff, m_index->buff, m_index->tail);
-+				GSState::s_offscreen_triangle = ShadowOffscreenTriangle;
 +			}
++			if (!s_ao.done && Switches().shadow_map && Switches().shadows > 0.0f)
++				GSState::s_offscreen_triangle = ShadowOffscreenTriangle;
 +			if (s_ao.done)
 +				s_ao.late++;
 +			if (!s_ao.done)
@@ -7084,7 +7399,7 @@ index 98483f2..25ee5ad 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +8234,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +8547,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -7111,7 +7426,7 @@ index 98483f2..25ee5ad 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +8367,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +8680,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -7126,7 +7441,7 @@ index 98483f2..25ee5ad 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12882,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +13195,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -7136,10 +7451,10 @@ index 98483f2..25ee5ad 100644
  			{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
 new file mode 100644
-index 0000000..c372f8b
+index 0000000..db9f593
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,27 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -7151,6 +7466,11 @@ index 0000000..c372f8b
 +// projection and screen matrices (16 floats each, rows of four, points as rows: p' = p M), then the direction toward the sun in the
 +// game's world (4 floats). GSRendererHW.cpp keeps them for the lighting effects (PS2_SHADOWS, PS2_GODRAYS).
 +void GSSetSceneInfo(const float* data, u32 count);
++
++// ps2-native-recomp: everything that stands still in the place being played, nine floats a triangle in the game's world (runtime
++// scene_place.hpp, gs::post_place), from any thread, when it changes. The shadow map and the rays take it as it is, so a building's shadow
++// does not hang on whether the game draws the building just now.
++void GSSetPlace(const float* triangles, u32 count);
 +
 +// ps2-native-recomp, PS2_SMOOTH (runtime gs/pcsx2/wire.cpp): while pictures in between are drawn, the lighting's clock is the console's
 +// (its vertical blanks, with a fraction for a picture in between) and not one tick a drawing, so nothing it animates runs faster.
@@ -8489,16 +8809,19 @@ index 4275688..6a41378 100644
      case 0x7D: r.p = efu_arctangent(v.w[fsf], fp::kOne); break;
      case 0x7E: r.p = efu_known<efu_exponential>(v.w[fsf]); break;
 diff --git a/runtime/src/gs/backend.hpp b/runtime/src/gs/backend.hpp
-index 420b4df..6f33f2e 100644
+index 420b4df..36be0b7 100644
 --- a/runtime/src/gs/backend.hpp
 +++ b/runtime/src/gs/backend.hpp
-@@ -93,6 +93,12 @@ struct Backend {
+@@ -93,6 +93,15 @@ struct Backend {
      BackendStats (*stats)();
      double (*busy_ms)();  // the chip's time since the start, with a window or BackendOptions::stats; else 0
      void (*close)();
 +    // The game's camera and sun for the frame whose drawing comes next (gs::post_scene): view, projection and screen matrices, 16 floats
 +    // each, then the direction toward the sun, 4 floats. For lighting effects; may be null.
 +    void (*scene)(const float *data, std::uint32_t count) = nullptr;
++    // What stands still in the place being played (scene.txt "place", scene_place.hpp): nine floats a triangle, in the world. From the
++    // emulation thread, when it changes; may be null.
++    void (*place)(const float *triangles, std::uint32_t count) = nullptr;
 +    // PS2_SMOOTH: draws the pictures in between that are due, waiting up to max_wait_ms for one; the ms to the next one, or -1 for none.
 +    // Called by the drawing thread each time round (render_pending).
 +    int (*pump)(int max_wait_ms) = nullptr;
@@ -8546,10 +8869,10 @@ index ec28d3c..c89a757 100644
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index 2a27611..1649936 100644
+index 2a27611..e7d91e8 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
-@@ -2439,6 +2439,14 @@ std::uint32_t g_present_frame = 0;
+@@ -2439,6 +2439,18 @@ std::uint32_t g_present_frame = 0;
  
  std::uint32_t present_frame() { return g_present_frame; }
  
@@ -8561,10 +8884,14 @@ index 2a27611..1649936 100644
 +    if (const Backend *b = backend(); b && b->scene) b->scene(data, count);
 +}
 +
++void post_place(const float *triangles, std::uint32_t count) {
++    if (const Backend *b = backend(); b && b->place) b->place(triangles, count);
++}
++
  void post_present() {
      const DisplayRegs regs = display_regs();
      if (backend_on()) {
-@@ -2454,6 +2462,13 @@ void post_present() {
+@@ -2454,6 +2466,13 @@ void post_present() {
  
  static void serve_renderer(bool other);
  
@@ -8578,7 +8905,7 @@ index 2a27611..1649936 100644
  Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
      queue::role() = queue::Role::Render;
      queue::Header h;
-@@ -2470,8 +2485,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2470,8 +2489,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
      static double cpu_at_start = 0;
      const bool hitch_on = hitch::on();
      trip::serve_all();
@@ -8589,7 +8916,7 @@ index 2a27611..1649936 100644
          if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
          bool presented = false;
          hitch::Clock::time_point step_start{};
-@@ -2511,6 +2528,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2511,6 +2532,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          }
          case queue::kState: serve_state(payload); break;
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
@@ -8603,7 +8930,7 @@ index 2a27611..1649936 100644
          case queue::kIdle:
              flush_and_wait();
              g_idle_done.fetch_add(1);
-@@ -2589,6 +2613,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2589,6 +2617,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -8613,15 +8940,17 @@ index 2a27611..1649936 100644
  }
  
 diff --git a/runtime/src/gs/gs.hpp b/runtime/src/gs/gs.hpp
-index 95174e5..be4ad34 100644
+index 95174e5..b58f6b6 100644
 --- a/runtime/src/gs/gs.hpp
 +++ b/runtime/src/gs/gs.hpp
-@@ -142,5 +142,7 @@ std::uint64_t primitives_drawn();
+@@ -142,5 +142,9 @@ std::uint64_t primitives_drawn();
  bool backend_is_lost();
  bool leave_lost_backend(std::string &why);
  void stats();
 +// The game's camera and sun for the frame it has just drawn (scene.txt, system.cpp): on to the renderer, in order with the frame's drawing.
 +void post_scene(const float *data, std::uint32_t count);
++// what stands still in the place (scene.txt "place"): triangles in the world, at once and not in order with the drawing
++void post_place(const float *triangles, std::uint32_t count);
  
  }
 diff --git a/runtime/src/gs/pcsx2/game_list.cpp b/runtime/src/gs/pcsx2/game_list.cpp
@@ -8698,7 +9027,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..8df705d 100644
+index 375ba70..ead9381 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -11115,7 +11444,7 @@ index 375ba70..8df705d 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3234,26 @@ BackendStats stats()
+@@ -989,8 +3234,31 @@ BackendStats stats()
  	return s;
  }
  
@@ -11126,6 +11455,11 @@ index 375ba70..8df705d 100644
 +		smooth::record_scene(data, count);
 +	else
 +		GSSetSceneInfo(data, count);
++}
++
++void place(const float* triangles, std::uint32_t count)
++{
++	GSSetPlace(triangles, count);
 +}
 +
 +// the smoothing's clock: draws what is due and says when the next drawing is (ms, -1: none)
@@ -11142,12 +11476,12 @@ index 375ba70..8df705d 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3263,7 @@ void close()
+@@ -1000,7 +3268,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,
 -		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close};
-+		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close, scene, pump};
++		present_again, set_panel, kMaxScale, set_scale, set_widescreen, wait_idle, load, save, load_paths, stats, busy_ms, close, scene, place, pump};
  	return b;
  }
  
@@ -11164,19 +11498,303 @@ index c5bc3bb..45411d6 100644
  
  enum class Role { Emulation, Vu, Render };
  
+diff --git a/runtime/src/scene_place.hpp b/runtime/src/scene_place.hpp
+new file mode 100644
+index 0000000..85af01d
+--- /dev/null
++++ b/runtime/src/scene_place.hpp
+@@ -0,0 +1,275 @@
++#pragma once
++// scene.txt "place": what stands still in the place being played, read from the game's own models in memory, for the renderer's shadows
++// (PS2_SHADOW_MAP, PS2_RAY_SHADOWS). The game draws only what the camera could see, and of that nothing behind it: a building's shadow came
++// and went as the camera turned to the building and away. Here everything that stands in the place is known from the first frame on, to the
++// exact corner, wherever the camera looks.
++//
++//   place <pointer> <first model> <model step> [<first instance> <instance step> <model number> <b|h> <count>]
++//
++// <pointer>: the word that holds the object with the list. Its models are Sub Rebellion's (racPm0): <first model> is the offset of the
++// first one's structure in the object, <model step> from one to the next. Without the rest there is that one model, in the world as it is.
++// With it, <count> instances (=N: N of them; else the offset of a halfword with the number), each a 4x4 matrix at <first instance> and
++// <instance step> from the last, with the number of its model at <model number> (b: a byte, h: a halfword; below 0: none).
++//
++// A model: 16 bytes (the offset of its table of meshes, their number, the number of its nodes), then a node each 64 bytes (a turn, a size,
++// a place), then each node's parent. A mesh: 32 bytes (the offsets of its commands and of its data). A command: 6 bytes (what, -, which, how
++// much of the data in 16 bytes); 2 = the corners that follow go with that node, 0 = the end. The data is for VIF1: the corners, each with the
++// place in VU1's memory it goes to, and lists of those places: triangles (program 24) and strips (16 and 58).
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace ps2::place {
++
++struct List {
++    std::uint32_t pointer = 0, model = 0, model_step = 0, instance = 0, instance_step = 0, number = 0, count = 0;
++    bool halfword = false, fixed = false;
++};
++inline std::vector<List> g_lists;
++
++struct Model {
++    std::uint64_t key = 0;
++    std::uint64_t used = 0;
++    std::vector<float> triangles;  // nine floats each, in the model's own space
++};
++
++inline bool ram(std::uint32_t at, std::uint32_t bytes = 4) { return at >= 0x1000u && at < 0x02000000u && bytes <= 0x02000000u - at; }
++
++inline std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
++    h = (h ^ v) * 0x9E3779B97F4A7C15ull;
++    return h ^ (h >> 29);
++}
++
++inline float number_at(std::uint32_t at) {
++    const std::uint32_t w = ld32(at);
++    float f;
++    std::memcpy(&f, &w, 4);
++    return f;
++}
++
++using Matrix = std::array<float, 16>;
++inline Matrix times(const Matrix &a, const Matrix &b) {
++    Matrix m{};
++    for (int r = 0; r < 4; ++r)
++        for (int c = 0; c < 4; ++c)
++            for (int k = 0; k < 4; ++k) m[r * 4 + c] += a[r * 4 + k] * b[k * 4 + c];
++    return m;
++}
++
++// what a model is known by: its head and its table of meshes (another mission's model can come to the same address)
++inline std::uint64_t model_key(std::uint32_t at) {
++    if (!ram(at, 16) || (at & 3u)) return 0;
++    const std::uint32_t table = ld32(at), meshes = ld32(at + 4), nodes = ld32(at + 8);
++    if (!meshes || meshes > 4096 || !nodes || nodes > 1024 || (table & 3u) || !ram(at + table, meshes * 32)) return 0;
++    std::uint64_t key = mix(mix(mix(0xcbf29ce484222325ull, table), meshes), nodes);
++    for (std::uint32_t i = 0; i < meshes * 8; ++i) key = mix(key, ld32(at + table + i * 4));
++    const std::uint32_t first = at + ld32(at + table + 4);
++    if (ram(first, 256))
++        for (std::uint32_t i = 0; i < 64; ++i) key = mix(key, ld32(first + i * 4));
++    return key ? key : 1;
++}
++
++inline void read_model(std::uint32_t at, std::vector<float> &out) {
++    const std::uint32_t table = at + ld32(at), meshes = ld32(at + 4), nodes = ld32(at + 8), node = at + 16, parents = node + nodes * 64;
++    if (!ram(node, nodes * 66)) return;
++    std::vector<Matrix> place(nodes);
++    for (std::uint32_t i = 0; i < nodes; ++i) {
++        float q[4], s[3], t[3];
++        for (std::uint32_t k = 0; k < 4; ++k) q[k] = number_at(node + i * 64 + k * 4);
++        for (std::uint32_t k = 0; k < 3; ++k) {
++            s[k] = number_at(node + i * 64 + 16 + k * 4);
++            t[k] = number_at(node + i * 64 + 48 + k * 4);
++        }
++        const float x = q[0], y = q[1], z = q[2], w = q[3];
++        const Matrix own = {(1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y - z * w) * s[0], 2 * (x * z + w * y) * s[0], 0,
++                            2 * (x * y + z * w) * s[1], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z - w * x) * s[1], 0,
++                            2 * (x * z - w * y) * s[2], 2 * (y * z + w * x) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0,
++                            t[0], t[1], t[2], 1};
++        const int parent = static_cast<std::int16_t>(ld16(parents + i * 2));
++        place[i] = parent >= 0 && static_cast<std::uint32_t>(parent) < i ? times(own, place[parent]) : own;
++    }
++    struct Corner {
++        float at[3];
++        bool set;
++    };
++    std::vector<Corner> corner(256);
++    for (std::uint32_t mesh = 0; mesh < meshes; ++mesh) {
++        std::uint32_t command = at + ld32(table + mesh * 32), data = at + ld32(table + mesh * 32 + 4);
++        for (Corner &c : corner) c.set = false;
++        std::uint32_t which = 0;
++        for (int guard = 0; guard < 20000 && ram(command, 6); ++guard, command += 6) {
++            const unsigned what = ld8(command);
++            if (what == 0 || what >= 12) break;
++            if (what == 2) which = ld16(command + 2);
++            const std::uint32_t bytes = static_cast<std::uint32_t>(ld16(command + 4)) * 16, end = data + bytes;
++            if (!ram(data, bytes)) return;
++            const Matrix &m = place[which < nodes ? which : 0];
++            std::uint32_t p = data, slots = 0, slot_count = 0, list = 0, list_count = 0;
++            unsigned cycle = 1, write = 1;
++            data = end;
++            while (p + 4 <= end) {
++                const std::uint32_t word = ld32(p);
++                p += 4;
++                const unsigned op = (word >> 24) & 0x7Fu, immediate = word & 0xFFFFu;
++                unsigned n = (word >> 16) & 0xFFu;
++                if (op >= 0x60) {
++                    static constexpr unsigned kSize[4] = {4, 2, 1, 2};
++                    const unsigned vn = ((op >> 2) & 3u) + 1, vl = op & 3u;
++                    if (!n) n = 256;
++                    if (write > cycle) return;  // a filling write: not a model's
++                    const std::uint32_t size = vl == 3 ? n * 2 : n * vn * kSize[vl], from = p;
++                    p += (size + 3) & ~3u;
++                    if (p > end) return;
++                    if (vn == 1 && vl == 2 && cycle == 2) {
++                        slots = from;
++                        slot_count = n;
++                    } else if (vn == 4 && vl == 0 && cycle == 2 && slots && slot_count == n) {
++                        for (unsigned i = 0; i < n; ++i) {
++                            float v[3];
++                            for (std::uint32_t k = 0; k < 3; ++k) v[k] = number_at(from + i * 16 + k * 4);
++                            Corner &c = corner[ld8(slots + i)];
++                            for (int k = 0; k < 3; ++k) c.at[k] = v[0] * m[k] + v[1] * m[4 + k] + v[2] * m[8 + k] + m[12 + k];
++                            c.set = true;
++                        }
++                        slots = 0;
++                    } else if (vn == 3 && vl == 2 && (immediate & 0x3FFu) == 0) {
++                        list = from;
++                        list_count = n;
++                    }
++                } else if (op == 0x01) {
++                    cycle = immediate & 0xFFu;
++                    write = immediate >> 8;
++                } else if (op == 0x14 || op == 0x15 || op == 0x17) {
++                    if (list) {
++                        const unsigned k = ld8(list);
++                        const auto triangle = [&](unsigned a, unsigned b, unsigned c) {
++                            const Corner *const v[3] = {&corner[ld8(list + 3 + a * 3)], &corner[ld8(list + 3 + b * 3)], &corner[ld8(list + 3 + c * 3)]};
++                            if (v[0]->set && v[1]->set && v[2]->set)
++                                for (const Corner *one : v) out.insert(out.end(), one->at, one->at + 3);
++                        };
++                        if (immediate == 24 && k * 3 + 1 <= list_count)
++                            for (unsigned i = 0; i < k; ++i) triangle(i * 3, i * 3 + 1, i * 3 + 2);
++                        else if ((immediate == 16 || immediate == 58) && k + 1 <= list_count)
++                            for (unsigned i = 0; i + 2 < k; ++i) triangle(i, i + 1, i + 2);
++                        list = 0;
++                    }
++                } else if (op == 0x20) {
++                    p += 4;
++                } else if (op == 0x30 || op == 0x31) {
++                    p += 16;
++                } else if (op == 0x4A) {
++                    p += (n ? n : 256) * 8;
++                } else if (op == 0x50 || op == 0x51) {
++                    p += (immediate ? immediate : 65536) * 16;
++                }
++            }
++        }
++    }
++}
++
++inline void read_line(const char *line) {
++    unsigned long v[6] = {};
++    char kind = 0, count[32] = {};
++    const int got = std::sscanf(line, "place %lx %lx %lx %lx %lx %lx %c %31s", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &kind, count);
++    if (got != 3 && got != 8) return;
++    List l;
++    l.pointer = static_cast<std::uint32_t>(v[0]);
++    l.model = static_cast<std::uint32_t>(v[1]);
++    l.model_step = static_cast<std::uint32_t>(v[2]);
++    if (got == 8) {
++        l.instance = static_cast<std::uint32_t>(v[3]);
++        l.instance_step = static_cast<std::uint32_t>(v[4]);
++        l.number = static_cast<std::uint32_t>(v[5]);
++        l.halfword = kind == 'h';
++        l.fixed = count[0] == '=';
++        l.count = static_cast<std::uint32_t>(std::strtoul(count + (l.fixed ? 1 : 0), nullptr, l.fixed ? 10 : 16));
++    }
++    g_lists.push_back(l);
++}
++
++// Once a game frame: the triangles of all that stands in the place, in the world, when they are not what they were the last time
++// (nothing of it is there, in a menu: none). False when they are the same.
++inline bool changed(std::vector<float> &out, std::size_t &instances) {
++    static std::unordered_map<std::uint32_t, Model> models;
++    static std::uint64_t last = 0, now = 0;
++    struct Stands {
++        std::uint32_t model;
++        Matrix at;
++    };
++    static std::vector<Stands> stands;
++    stands.clear();
++    ++now;
++    std::uint64_t key = 1;
++    static const Matrix kSame = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
++    const auto model_of = [&](std::uint32_t structure) -> std::uint32_t {
++        if (!ram(structure, 64)) return 0;
++        const std::uint32_t at = ld32(structure + 28);
++        if (!ram(at, 16) || ld32(structure + 52) != at + 16 || ld32(structure + 40) != ld32(at + 4)) return 0;
++        Model &m = models[at];
++        if (m.used != now) {
++            m.used = now;
++            const std::uint64_t k = model_key(at);
++            if (k != m.key) {
++                m.key = k;
++                m.triangles.clear();
++                if (k) read_model(at, m.triangles);
++            }
++        }
++        return m.key ? at : 0;
++    };
++    for (const List &l : g_lists) {
++        const std::uint32_t object = ram(l.pointer) ? ld32(l.pointer) : 0;
++        if (!ram(object, 1024)) continue;
++        if (!l.instance_step) {
++            if (const std::uint32_t at = model_of(object + l.model)) {
++                key = mix(key, models[at].key);
++                stands.push_back({at, kSame});
++            }
++            continue;
++        }
++        const std::uint32_t count = l.fixed ? l.count : ld16(object + l.count);
++        if (count > 4096 || !ram(object + l.instance, count * l.instance_step)) continue;
++        for (std::uint32_t i = 0; i < count; ++i) {
++            const std::uint32_t one = i * l.instance_step;
++            const int number = l.halfword ? static_cast<std::int16_t>(ld16(object + l.number + one)) : static_cast<std::int8_t>(ld8(object + l.number + one));
++            if (number < 0 || number > 255) continue;
++            const std::uint32_t at = model_of(object + l.model + static_cast<std::uint32_t>(number) * l.model_step);
++            if (!at) continue;
++            Stands s{at, {}};
++            bool sound = true;
++            key = mix(key, models[at].key);
++            for (std::uint32_t k = 0; k < 16; ++k) {
++                s.at[k] = number_at(object + l.instance + one + k * 4);
++                sound = sound && std::fabs(s.at[k]) < 1.0e6f;
++                std::uint32_t bits;
++                std::memcpy(&bits, &s.at[k], 4);
++                key = mix(key, bits);
++            }
++            if (sound) stands.push_back(s);
++        }
++    }
++    if (key == last) return false;
++    last = key;
++    instances = stands.size();
++    out.clear();
++    for (const Stands &s : stands) {
++        const std::vector<float> &t = models[s.model].triangles;
++        const std::size_t from = out.size();
++        out.resize(from + t.size());
++        for (std::size_t i = 0; i < t.size(); i += 3)
++            for (std::size_t k = 0; k < 3; ++k)
++                out[from + i + k] = t[i] * s.at[k] + t[i + 1] * s.at[4 + k] + t[i + 2] * s.at[8 + k] + s.at[12 + k];
++    }
++    for (auto i = models.begin(); i != models.end();) i = now - i->second.used > 600 ? models.erase(i) : std::next(i);
++    return true;
++}
++
++}  // namespace ps2::place
 diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
-index a79af89..bad59a5 100644
+index a79af89..5e9aa5c 100644
 --- a/runtime/src/system.cpp
 +++ b/runtime/src/system.cpp
-@@ -31,6 +31,7 @@
+@@ -29,8 +29,10 @@
+ #include "ps2/state_request.hpp"
+ #include "ps2/system.hpp"
  #include "ps2/video.hpp"
++#include "scene_place.hpp"
  
  #ifdef __EMSCRIPTEN__
 +#include <cmath>
  #include <emscripten.h>
  #endif
  
-@@ -42,6 +43,7 @@
+@@ -42,6 +44,7 @@
  #include <atomic>
  #include <cctype>
  #include <chrono>
@@ -11184,7 +11802,7 @@ index a79af89..bad59a5 100644
  #include <cstdio>
  #include <cstring>
  #include <fstream>
-@@ -60,6 +62,7 @@
+@@ -60,6 +63,7 @@
  #include <string>
  #include <thread>
  #include <vector>
@@ -11192,7 +11810,7 @@ index a79af89..bad59a5 100644
  #endif
  
  namespace ps2 {
-@@ -320,6 +323,62 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
+@@ -320,6 +324,62 @@ std::uint64_t read_patch_word(std::uint32_t address, std::uint8_t bytes) {
  std::atomic<int> g_wide_request{-1};             // -1 nothing asked, 0 off, 1 on
  std::vector<std::uint64_t> g_wide_original;      // per line of wide_patches: the word at boot, before any patch
  
@@ -11255,7 +11873,7 @@ index a79af89..bad59a5 100644
  void apply_patches(bool boot) {
      const int wide = snapshot::speculating() ? -1 : g_wide_request.exchange(-1);
      if (wide >= 0 && (wide != 0) != g_options.widescreen) {
-@@ -335,10 +394,12 @@ void apply_patches(bool boot) {
+@@ -335,10 +395,12 @@ void apply_patches(bool boot) {
          if (boot ? p.place == 1 : p.place == 0) continue;
          write_patch_word(p.address, p.bytes, p.value);
      }
@@ -11268,7 +11886,7 @@ index a79af89..bad59a5 100644
              write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
          }
  }
-@@ -1634,22 +1695,605 @@ bool load_patches(const std::string &path) {
+@@ -1634,22 +1696,623 @@ bool load_patches(const std::string &path) {
  }
  
  bool load_widescreen_patches(const std::string &path) {
@@ -11313,10 +11931,10 @@ index a79af89..bad59a5 100644
 +        }
          g_options.wide_patches.push_back({static_cast<std::uint8_t>(place), static_cast<std::uint8_t>(bytes), static_cast<std::uint32_t>(address), value});
 +    }
-     std::fclose(f);
-     return true;
- }
- 
++    std::fclose(f);
++    return true;
++}
++
 +// ---- 2D pictures in the wide picture ------------------------------------------------------------------------------------------------
 +// A widened picture stretches everything the game draws in 2D. A game with a ui.txt gets that put right: the build calls ui_added() at the
 +// start of the function that takes the game's finished drawing packets (scripts/ui_hook.py), the return addresses on the stack tell which
@@ -11428,6 +12046,8 @@ index a79af89..bad59a5 100644
 +// And the water of each place (PS2_ABSORPTION, PS2_MURK, PS2_CAUSTICS_WORLD), so that it can match the real sea a mission is set in:
 +//   mission <address>
 +//       a byte with the mission being played (0 = mission 1)
++//   place ...
++//       a list of what stands in the place, for the shadows (scene_place.hpp says how it reads)
 +//   water <missions> <red> <green> <blue> <absorption> <murk> <murk distance> <caustics>
 +//       for those missions (numbers from 1, comma-separated, or * for any other): how much more red, green and blue the water takes
 +//       out of light than its clearest colour does (per 1000 of the game's units), and factors for the switches' absorption, murk,
@@ -11498,6 +12118,7 @@ index a79af89..bad59a5 100644
 +        else if (key == "screen") g_scene.screen = a;
 +        else if (key == "light") g_scene.light = a;
 +        else if (key == "mission") g_mission = a;
++        else if (key == "place") place::read_line(line);
 +        else if (key == "player") {
 +            // player <where the player object's address is> <its matrix's offset in it>
 +            unsigned long where = 0, offset = 0;
@@ -11567,7 +12188,7 @@ index a79af89..bad59a5 100644
 +            if (n >= 1 && n <= kMissions) g_water[n - 1] = w;
 +        }
 +    }
-+    std::fclose(f);
+     std::fclose(f);
 +}
 +}  // namespace
 +
@@ -11577,7 +12198,7 @@ index a79af89..bad59a5 100644
 +        g_lamp_count = 0;
 +        return;
 +    }
-+    // view, projection, screen, the sun; the number of lamps; the water (1 when set, its red, green and blue, then the factors for
++    // view, projection, screen, the sun; the number of lamps; the water (1 and the mission's number when set, its red, green and blue, then the factors for
 +    // absorption, murk, murk distance and caustics); then each lamp's position, reach, colour and strength
 +    float data[61 + kMaxLamps * 8 + 16];
 +    auto read = [&](float *to, std::uint32_t at, int count) {
@@ -11590,7 +12211,7 @@ index a79af89..bad59a5 100644
 +    data[52] = static_cast<float>(g_lamp_count);
 +    const int mission = g_mission ? static_cast<int>(ld8(g_mission)) : -1;
 +    const Water &w = mission >= 0 && mission < kMissions && g_water[mission].set ? g_water[mission] : g_water_default;
-+    data[53] = w.set ? 1.0f : 0.0f;
++    data[53] = w.set ? 1.0f + static_cast<float>(std::max(mission + 1, 0)) : 0.0f;  // and the mission's number, for what is known of its place
 +    data[54] = w.red;
 +    data[55] = w.green;
 +    data[56] = w.blue;
@@ -11628,6 +12249,21 @@ index a79af89..bad59a5 100644
 +        }
 +    }
 +    gs::post_scene(data, count);
++    // what stands still in the place, for the shadows, which can be switched on at any time (PS2_SHADOW_PLACE=0: not, to compare)
++    static const bool wanted = [] {
++        const char *place = std::getenv("PS2_SHADOW_PLACE");
++        return !(place && std::atoi(place) == 0) && !place::g_lists.empty();
++    }();
++    if (wanted) {
++        static std::vector<float> triangles;
++        std::size_t instances = 0;
++        if (place::changed(triangles, instances)) {
++            gs::post_place(triangles.data(), static_cast<std::uint32_t>(triangles.size() / 9));
++            static unsigned reports = 0;
++            if (reports++ < 20)
++                std::fprintf(stderr, "[place] frame %llu: %zu things stand here, %zu triangles\n", static_cast<unsigned long long>(g_frames), instances, triangles.size() / 9);
++        }
++    }
 +    g_lamp_count = 0;
 +}
 +
@@ -11693,9 +12329,9 @@ index a79af89..bad59a5 100644
 +        }
 +        if (own) ++kept;
 +    }
-+    return true;
-+}
-+
+     return true;
+ }
+ 
 +// The sonar ping (scene.txt "sonar", Sub Rebellion's CSN_LiveFunction, its object in a0): a cone that travels 300 units a frame from
 +// the sub for a number of frames (+0x142, a byte: 14, or 7 in the cave missions) and draws the frames of the buildings and rocks it
 +// touches; a second sweep finds enemies out to a range (+0x13c, 4000) at that range divided by the frames each frame (+0x134).

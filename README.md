@@ -75,7 +75,7 @@ Playing by hand finds problems, but it cannot show that they are gone. So runs a
 for button, to check changes.
 
 - **Frame by frame.** The shadows are drawn alone and each frame is compared with the one before, with the camera's own movement
-  taken out. What is left is a shadow that jumped. In 6,800 frames of one recorded run, about 20 jumps came down to 5 places;
+  taken out. What is left is a shadow that jumped. In 6,800 frames of one recorded run, about 20 jumps came down to 6 places;
   one was a real fault, since fixed, and the others were the camera or an object moving past.
 - **Against exact maths.** The ray-traced shadows were compared with a slow, exact calculation on a test frame: 38 of 28,672
   pixels differed.

@@ -80,7 +80,11 @@ $Effects = @(
 
 $State = [pscustomobject]@{
     Index = 0; Passed = [ordered]@{}; Forced = [ordered]@{}; Off = $false; StepStart = Get-Date; Finished = $false; Kept = $false; Counter = 0
-    Refreshing = $false; Results = New-Object System.Collections.ArrayList
+    Refreshing = $false; Results = New-Object System.Collections.ArrayList; Smooth = '0'; SmoothOn = '60'
+}
+# Smooth motion as switches.txt has it now; the box puts back the same rate (60 when it was off)
+foreach ($line in $OriginalLines) {
+    if ($line -match '^\s*PS2_SMOOTH\s*=\s*(\d+)') { $State.Smooth = $Matches[1]; if ([int]$Matches[1] -gt 0) { $State.SmoothOn = $Matches[1] } }
 }
 
 function Current-Set([bool]$withStep) {
@@ -92,6 +96,7 @@ function Current-Set([bool]$withStep) {
         foreach ($k in $s.Keys) { $set[$k] = $s[$k] }
     }
     foreach ($k in $State.Forced.Keys) { $set[$k] = $State.Forced[$k] }
+    $set['PS2_SMOOTH'] = $State.Smooth
     return $set
 }
 
@@ -318,8 +323,21 @@ $chkKeep.SetBounds(12, 462, 600, 24)
 $form.Controls.Add($chkKeep)
 $chkTop = New-Object System.Windows.Forms.CheckBox
 $chkTop.Text = 'Keep this window on top'
-$chkTop.SetBounds(12, 486, 300, 24)
+$chkTop.SetBounds(12, 486, 220, 24)
 $form.Controls.Add($chkTop)
+$chkSmooth = New-Object System.Windows.Forms.CheckBox
+$chkSmooth.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+$chkSmooth.Text = "Smooth motion ($($State.SmoothOn) fps)"
+$chkSmooth.Checked = ([int]$State.Smooth -gt 0)
+$chkSmooth.SetBounds(240, 486, 190, 24)
+$form.Controls.Add($chkSmooth)
+$lblSmooth = New-Object System.Windows.Forms.Label
+$lblSmooth.Text = 'Changes at once, and is kept when you close this window.'
+$lblSmooth.ForeColor = [System.Drawing.Color]::DimGray
+$lblSmooth.SetBounds(434, 490, 330, 20)
+$form.Controls.Add($lblSmooth)
+# switched on in a game that was started without it, it comes with the next start
+$StartedSmooth = $chkSmooth.Checked
 
 $lblFx = New-Object System.Windows.Forms.Label
 $lblFx.Text = 'Effects on now (untick to turn off)'
@@ -397,6 +415,17 @@ $btnAB.Add_Click({
     else { Write-Switches (Current-Set $true) (Step-Tag); $btnAB.Text = 'Compare: turn this one off' }
     $State.StepStart = Get-Date
     Refresh-Effects
+})
+$chkSmooth.Add_CheckedChanged({
+    $State.Smooth = $(if ($chkSmooth.Checked) { $State.SmoothOn } else { '0' })
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    # in the saved copy too, which is put back when this window closes
+    $kept = @([System.IO.File]::ReadAllLines($Backup) | Where-Object { $_ -notmatch '^\s*PS2_SMOOTH\s*=' }) + "PS2_SMOOTH=$($State.Smooth)"
+    [System.IO.File]::WriteAllLines($Backup, [string[]]$kept, (New-Object System.Text.UTF8Encoding($false)))
+    $lblSmooth.Text = $(if ($chkSmooth.Checked -and -not $StartedSmooth) { 'On from the next start of the game.' } else { 'Changes at once, and is kept when you close this window.' })
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): smooth motion $(if ($chkSmooth.Checked) { 'on' } else { 'off' }) (PS2_SMOOTH=$($State.Smooth))" -Encoding UTF8
 })
 $clbEffects.Add_ItemCheck({
     param($sender, $e)

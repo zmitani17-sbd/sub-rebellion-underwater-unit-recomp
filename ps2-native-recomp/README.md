@@ -180,6 +180,12 @@ An edge-aware filter then removes the sampling grain. `PS2_LIGHT_DEBUG=1..7` sho
 - Passes over the whole picture stay in place: one reading either of the two shown buffers (a motion
   blur laying the picture before over the new one) or any upright rectangle the size of the screen.
   The log counts them and describes the first few.
+- The game's overlays on the lens (whatever lies wholly at the near plane) stay where they are drawn;
+  the plane's depth is the middle one of the last fifteen pictures'. A shape found the same elsewhere
+  still goes by the camera when it stood where the camera says, or shares corners with the scenery
+  (tiles look alike; the ground's layers must move together).
+- `PS2_SMOOTH=0` in switches.txt (the box in the switch tester) turns it off while playing, and back
+  on, in a game started with it on.
 - The drifting specks in the water and small particles move with the camera like the scenery.
 - `PS2_SMOOTH_LOG=1` writes how it goes every 10 seconds; `PS2_SMOOTH_DUMP=<folder>` (tests) saves
   every drawing as a picture and draws them at once.

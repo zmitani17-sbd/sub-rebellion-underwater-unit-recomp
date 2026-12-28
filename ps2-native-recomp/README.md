@@ -133,6 +133,14 @@ What keeps the shadows steady:
   sets the unit for tests).
 - Long slivers (over 100 units long and a two-hundredth of that wide) are left out of the map: one of
   them cast a long line of shadow for a frame.
+- The game does not draw faces turned from the camera, so a roof seen from below is not in the picture: a
+  thing that has stood still for eight frames loses its shadow only when the camera sees past its place,
+  not when it is merely not drawn. Moving things are let go at once.
+- The sea's surface casts no shadow. The game draws it with its depth a little off, by 8.2e-6 times the
+  camera's depth times the distance, so the test for it allows for that.
+- A frame whose scenery does not lie where the map has it (at a cut the camera can be the one of the frame
+  before) is left out of the map.
+- With smooth motion, pictures in between use the last finished map and do not wait for the next one.
 - The shadows are worked out only for the pixels the effects read (a quarter of them at 3x and above),
   then spread into the picture's copy. The log says now and then how long the map takes to draw, how long
   a frame waited for it and how much went to the GPU.

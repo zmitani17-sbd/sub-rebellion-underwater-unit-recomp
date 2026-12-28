@@ -3453,10 +3453,10 @@ index fb37e62..45e8bf4 100644
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..58944f3 100644
+index 98483f2..2aafd55 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-@@ -2,7 +2,20 @@
+@@ -2,7 +2,21 @@
  // SPDX-License-Identifier: GPL-3.0+
  
  #include "GS/Renderers/HW/GSRendererHW.h"
@@ -3471,13 +3471,14 @@ index 98483f2..58944f3 100644
 +#include <map>
 +#include <set>
 +#include <string>
++#include <unordered_set>
 +#include <vector>
  #include "GS/Renderers/HW/GSTextureReplacements.h"
 +#include "GS/Renderers/HW/GSSceneLight.h"
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -41,6 +54,11 @@ void GSRendererHW::SetTCOffset()
+@@ -41,6 +55,11 @@ void GSRendererHW::SetTCOffset()
  	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
  }
  
@@ -3489,7 +3490,7 @@ index 98483f2..58944f3 100644
  GSRendererHW::~GSRendererHW()
  {
  	g_texture_cache.reset();
-@@ -48,6 +66,7 @@ GSRendererHW::~GSRendererHW()
+@@ -48,6 +67,7 @@ GSRendererHW::~GSRendererHW()
  
  void GSRendererHW::Destroy()
  {
@@ -3497,7 +3498,7 @@ index 98483f2..58944f3 100644
  	g_texture_cache->RemoveAll(true, true, true);
  	GSRenderer::Destroy();
  }
-@@ -84,6 +103,7 @@ void GSRendererHW::Reset(bool hardware_reset)
+@@ -84,6 +104,7 @@ void GSRendererHW::Reset(bool hardware_reset)
  		g_texture_cache->ReadbackAll();
  
  	g_texture_cache->RemoveAll(true, true, true);
@@ -3505,7 +3506,7 @@ index 98483f2..58944f3 100644
  
  	GSRenderer::Reset(hardware_reset);
  }
-@@ -95,8 +115,2033 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
+@@ -95,8 +116,2229 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
  	SetTCOffset();
  }
  
@@ -3838,6 +3839,7 @@ index 98483f2..58944f3 100644
 +	struct ShadowMapState
 +	{
 +		std::vector<float> tris; // u, v, h of each corner, nine floats a triangle
++		std::unordered_set<u64> drawn; // the draws in it (ShadowCapture)
 +		u32 frame = ~0u;         // the picture (s_scene.picture) the transform below is for
 +		bool usable = false;
 +		double a = 0.0, b = 0.0;               // Z = a + b / z
@@ -3864,6 +3866,7 @@ index 98483f2..58944f3 100644
 +			std::vector<float> frame;  // the heights drawn this frame
 +			std::vector<u32> stamp;    // the map's frame each cell was last drawn into
 +			std::vector<u8> lower;     // how many frames in a row a cell has come out lower than it holds
++			std::vector<u8> stood;     // how many frames a cell has been drawn into at the height it holds: scenery stands, enemies move
 +			std::vector<u32> dirty; // for each row of cells (not of the window), which 32nds of it changed since the last upload (a bit each)
 +			u32 serial = 0;
 +			int n = 0, gx = 0, gy = 0;
@@ -3874,9 +3877,19 @@ index 98483f2..58944f3 100644
 +			size_t triangles = 0;
 +		} layer[2];
 +		GSTexture* texture[2] = {}; // the maps on the GPU, kept from frame to frame (only changed rows go up)
++		struct Uploaded             // and which window of the world they hold
++		{
++			int n = 0, gx = 0, gy = 0;
++			float texel = 1.0f;
++			bool built = false;
++			size_t triangles = 0;
++			double ms = 0.0;
++		} up[2];
++		bool busy = false; // this picture goes by the maps as the GPU has them: new ones are still being drawn
 +		Layer player_map;           // the player's sub alone, this frame (stored wrapped like the others)
 +		std::vector<float> work;  // the triangles the thread is drawing
 +		std::future<void> job;    // that thread
++		u32 astray = 0;           // how many frames in a row did not lie where the map knows the place to be
 +		u32 last_start = 0;       // the scene frame the last drawing started in
 +		double waited_ms = 0.0;   // how long the frame waited for the map, since the last report
 +		u32 reports = 0;
@@ -3931,6 +3944,7 @@ index 98483f2..58944f3 100644
 +			return s_shadow.usable;
 +		s_shadow.frame = s_scene.picture;
 +		s_shadow.tris.clear();
++		s_shadow.drawn.clear();
 +		s_shadow.player_tris.clear();
 +		s_shadow.usable = false;
 +		s_shadow.zmax = 0.0f;
@@ -4042,10 +4056,13 @@ index 98483f2..58944f3 100644
 +				}
 +				const float x = nx * zf / m.px;
 +				const float y = ny * zf / m.py;
-+				// the sea's surface (height 0; the corners come out a unit or two off): the sun shines through it, so it casts no shadow. The
-+				// piece of it over the camera laid a dark band over the seabed and the buildings that went along with every turn
++				// the sea's surface (height 0): the sun shines through it, so it casts no shadow. The piece of it over the camera laid a dark
++				// band over the seabed and the buildings that went along with every turn. The game draws it with its depth set off a
++				// little from the rest, so its corners come out off the height 0 by 8.2e-6 times the camera's depth times their distance: a
++				// piece let through laid a shadow over half a place, eaten away by the edge of the view as the camera tilted or turned to it
 +				const float* const v = s_scene.view;
-+				sea = sea && std::fabs((x - v[12]) * v[4] + (y - v[13]) * v[5] + (zf - v[14]) * v[6]) < 3.0f;
++				const float deep = std::fabs(v[12] * v[4] + v[13] * v[5] + v[14] * v[6]);
++				sea = sea && std::fabs((x - v[12]) * v[4] + (y - v[13]) * v[5] + (zf - v[14]) * v[6]) < 3.0f + 1.1e-5f * deep * zf;
 +				for (int a = 0; a < 3; a++)
 +					out[k * 3 + a] = x * m.axis[a][0] + y * m.axis[a][1] + zf * m.axis[a][2] + m.axis[a][3];
 +			}
@@ -4085,6 +4102,19 @@ index 98483f2..58944f3 100644
 +	{
 +		if (!ShadowTransform())
 +			return;
++		// the game draws most of its scene in several passes (the picture, the light on it, the fog), each time the same triangles: once
++		// is enough for the map. A draw is known by its corners' positions
++		{
++			u64 key = 0xcbf29ce484222325ull ^ count;
++			for (u32 i = 0; i < count; i++)
++			{
++				const GSVertex& g = vertices[index[i]];
++				key = (key ^ (static_cast<u64>(g.XYZ.U32[0]) << 32 | g.XYZ.Z)) * 0x9E3779B97F4A7C15ull;
++				key ^= key >> 29;
++			}
++			if (!s_shadow.drawn.insert(key).second)
++				return;
++		}
 +		const size_t before = s_shadow.tris.size();
 +		for (u32 i = 0; i + 2 < count && s_shadow.tris.size() < kMaxShadowFloats; i += 3)
 +		{
@@ -4133,6 +4163,14 @@ index 98483f2..58944f3 100644
 +	{
 +		if (s_ao.done || !ShadowTransform() || s_shadow.tris.size() >= kMaxShadowFloats)
 +			return;
++		{
++			const auto of = [](const GSVertex& g) { return static_cast<u64>(g.XYZ.U32[0]) << 32 | g.XYZ.Z; };
++			u64 key = (of(a) ^ 3) * 0x9E3779B97F4A7C15ull; // each pass's again, as for whole draws
++			key = ((key ^ key >> 29) ^ of(b)) * 0x9E3779B97F4A7C15ull;
++			key = ((key ^ key >> 29) ^ of(c)) * 0x9E3779B97F4A7C15ull;
++			if (!s_shadow.drawn.insert(key).second)
++				return;
++		}
 +		const GSVertex* const corner[3] = {&a, &b, &c};
 +		const size_t before = s_shadow.tris.size();
 +		ShadowCaptureTriangle(corner);
@@ -4232,14 +4270,134 @@ index 98483f2..58944f3 100644
 +	// The map. It is fixed in the world and wraps around (texel (x, y) of the world is cell (x mod n, y mod n)), so when the camera moves
 +	// only the rows and columns that come in are cleared. Each frame's triangles are drawn into heights of their own (the highest there),
 +	// then merged into what the map holds, cell by cell, by what the camera of that frame could see:
-+	// - a cell whose height the camera could see (its top in the picture, nearer than the farthest thing drawn) takes the frame's height,
-+	//   or loses its height when nothing was drawn there (what stood there is gone or moved);
-+	// - a cell whose height lay off the picture keeps it, raised by the frame's: the game does not draw what is off the picture, but its
-+	//   shadow can still fall on the picture (looking down, the tops of buildings beside the sub);
++	// - a cell whose height the camera saw past (its top in the picture, and what is drawn there lies farther off) takes the frame's
++	//   height, or loses its height when nothing was drawn there (what stood there is gone or moved);
++	// - a cell whose height lay off the picture or behind something keeps it, raised by the frame's: the game does not draw what is off
++	//   the picture, nor the faces turned away (a roof from below), but their shadow can still fall on the picture;
 +	// - a cell goes lower or empty only after two frames in a row that say so (the edges of tall things hold still);
 +	// - a change of less than a unit is no change (the map stays as it was, steady, and nothing goes up to the GPU for it).
 +	// It is drawn on a thread of its own while the frame goes on, and used from the next frame (it is fixed in the world, so only a moving
 +	// thing's shadow is a frame behind).
++	// How far the frame's camera sees in every direction, small: the nearest thing at each spot of the picture (1 / distance, 0 for
++	// nothing). By it the map tells a thing that is gone (the camera sees past the place where it was) from one the game merely did not
++	// draw: it leaves out the faces turned from the camera, so a building's roof goes missing the moment it is seen from below, and with
++	// it went the building's shadow, to come back when the camera rose or tilted down again.
++	struct ShadowSight
++	{
++		static constexpr int W = 640, H = 272;
++		std::vector<float> nearest; // the nearest around each spot (its own and the eight about it)
++	} s_sight;
++
++	void ShadowSee(const std::vector<float>& tris, const ShadowMapState::View& view)
++	{
++		constexpr int W = ShadowSight::W, H = ShadowSight::H;
++		static std::vector<float> raw;
++		raw.assign(static_cast<size_t>(W) * H, 0.0f);
++		s_sight.nearest.assign(static_cast<size_t>(W) * H, 0.0f);
++		if (!view.ok)
++			return;
++		for (size_t i = 0; i + 8 < tris.size(); i += 9)
++		{
++			float c[3][3];
++			for (int k = 0; k < 3; k++)
++			{
++				const float u = tris[i + k * 3] - view.off[0], v = tris[i + k * 3 + 1] - view.off[1], h = tris[i + k * 3 + 2] - view.off[2];
++				for (int a = 0; a < 3; a++)
++					c[k][a] = view.inv[a][0] * u + view.inv[a][1] * v + view.inv[a][2] * h;
++			}
++			// cut at a plane just before the camera
++			constexpr float kNear = 4.0f;
++			float cut[4][3];
++			int count = 0;
++			for (int k = 0; k < 3; k++)
++			{
++				const float* const a = c[k];
++				const float* const b = c[(k + 1) % 3];
++				if (a[2] >= kNear)
++					std::copy_n(a, 3, cut[count++]);
++				if ((a[2] >= kNear) != (b[2] >= kNear))
++				{
++					const float f = (kNear - a[2]) / (b[2] - a[2]);
++					for (int j = 0; j < 3; j++)
++						cut[count][j] = a[j] + (b[j] - a[j]) * f;
++					count++;
++				}
++			}
++			float x[4], y[4], q[4];
++			for (int k = 0; k < count; k++)
++			{
++				q[k] = 1.0f / cut[k][2];
++				x[k] = (cut[k][0] * view.px * q[k] * 0.5f + 0.5f) * W;
++				y[k] = (cut[k][1] * view.py * q[k] * 0.5f + 0.5f) * H;
++			}
++			for (int k = 2; k < count; k++)
++			{
++				const int t[3] = {0, k - 1, k};
++				const float x0 = x[0], y0 = y[0], x1 = x[t[1]], y1 = y[t[1]], x2 = x[t[2]], y2 = y[t[2]];
++				const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
++				if (std::fabs(area) < 1.0e-4f)
++					continue;
++				const float inv = 1.0f / area;
++				const int bx0 = static_cast<int>(std::ceil(std::clamp(std::min({x0, x1, x2}) - 0.5f, 0.0f, static_cast<float>(W))));
++				const int bx1 = static_cast<int>(std::floor(std::clamp(std::max({x0, x1, x2}) - 0.5f, -1.0f, static_cast<float>(W - 1))));
++				const int by0 = static_cast<int>(std::ceil(std::clamp(std::min({y0, y1, y2}) - 0.5f, 0.0f, static_cast<float>(H))));
++				const int by1 = static_cast<int>(std::floor(std::clamp(std::max({y0, y1, y2}) - 0.5f, -1.0f, static_cast<float>(H - 1))));
++				for (int yy = by0; yy <= by1; yy++)
++				{
++					float* const row = raw.data() + static_cast<size_t>(yy) * W;
++					for (int xx = bx0; xx <= bx1; xx++)
++					{
++						const float px = xx + 0.5f, py = yy + 0.5f;
++						const float w1 = ((px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)) * inv;
++						const float w2 = ((x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)) * inv;
++						const float w0 = 1.0f - w1 - w2;
++						if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f)
++							continue;
++						row[xx] = std::max(row[xx], w0 * q[0] + w1 * q[t[1]] + w2 * q[t[2]]);
++					}
++				}
++			}
++		}
++		for (int yy = 0; yy < H; yy++)
++			for (int xx = 0; xx < W; xx++)
++			{
++				float best = 0.0f;
++				for (int j = std::max(yy - 1, 0); j <= std::min(yy + 1, H - 1); j++)
++					for (int k = std::max(xx - 1, 0); k <= std::min(xx + 1, W - 1); k++)
++						best = std::max(best, raw[static_cast<size_t>(j) * W + k]);
++				s_sight.nearest[static_cast<size_t>(yy) * W + xx] = best;
++			}
++	}
++
++	constexpr u8 kStood = 8; // frames
++
++	// Whether a frame's triangles are where the map knows the place to be. The camera is read from the game's memory, and at a cut (from a
++	// mission's opening to the player's view) a picture can come with the camera of the one before: all of it lay a hundred units off, and
++	// what it left in the map cast shadows of things that are not there until the player happened to look at them. Of the triangles whose
++	// place is known, those as high as the map has it against those well above it
++	bool ShadowAgrees(const std::vector<float>& tris, const ShadowMapState::Layer& m)
++	{
++		if (m.n <= 0 || m.height.size() != static_cast<size_t>(m.n) * m.n)
++			return true;
++		const int mask = m.n - 1;
++		u32 same = 0, over = 0;
++		const size_t step = std::max<size_t>(tris.size() / 9 / 3000, 1) * 9;
++		for (size_t i = 0; i + 8 < tris.size(); i += step)
++		{
++			const float* const t = tris.data() + i;
++			const int x = static_cast<int>(std::floor((t[0] + t[3] + t[6]) / 3.0f / m.texel)), y = static_cast<int>(std::floor((t[1] + t[4] + t[7]) / 3.0f / m.texel));
++			if (x < m.gx || y < m.gy || x >= m.gx + m.n || y >= m.gy + m.n)
++				continue;
++			const float known = m.height[static_cast<size_t>(y & mask) * m.n + (x & mask)];
++			if (known <= kNoHeight)
++				continue;
++			const float d = (t[2] + t[5] + t[8]) / 3.0f - known;
++			same += std::fabs(d) < 5.0f;
++			over += d >= 15.0f;
++		}
++		return same + over < 100 || over <= same;
++	}
++
 +	void ShadowRaster(int which, int n, float texel, int gx, int gy, const std::vector<float>& tris, const ShadowMapState::View& view, bool reset)
 +	{
 +		ShadowMapState::Layer& m = s_shadow.layer[which];
@@ -4255,6 +4413,7 @@ index 98483f2..58944f3 100644
 +			m.frame.assign(cells, kNoHeight);
 +			m.stamp.assign(cells, 0);
 +			m.lower.assign(cells, 0);
++			m.stood.assign(cells, 0);
 +			m.n = n;
 +			m.texel = texel;
 +			mark_all();
@@ -4293,6 +4452,8 @@ index 98483f2..58944f3 100644
 +		m.gy = gy;
 +		if (m.lower.size() != cells)
 +			m.lower.assign(cells, 0);
++		if (m.stood.size() != cells)
++			m.stood.assign(cells, 0);
 +		const u32 frame = ++m.serial;
 +		float* const height = m.height.data();
 +		float* const drawn = m.frame.data();
@@ -4320,6 +4481,7 @@ index 98483f2..58944f3 100644
 +				return text ? std::clamp(std::strtof(text, nullptr), 0.0f, 50.0f) : 1.0f;
 +			}();
 +			const float* iv = &view.inv[0][0];
++			const float* const sight = s_sight.nearest.data();
 +			for (int y = ylo; y < yhi; y++)
 +			{
 +				const int row = (gy + y) & mask;
@@ -4327,6 +4489,7 @@ index 98483f2..58944f3 100644
 +				const float* const drow = drawn + static_cast<size_t>(row) * n;
 +				const u32* const srow = stamp + static_cast<size_t>(row) * n;
 +				u8* const lrow = m.lower.data() + static_cast<size_t>(row) * n;
++				u8* const arow = m.stood.data() + static_cast<size_t>(row) * n;
 +				const float v = (static_cast<float>(gy + y) + 0.5f) * texel - view.off[1];
 +				float base[3], du[3], dh[3];
 +				for (int k = 0; k < 3; k++)
@@ -4363,6 +4526,14 @@ index 98483f2..58944f3 100644
 +								const float cy = (base[1] + du[1] * fx + dh[1] * old) * view.py;
 +								const float limit = 0.95f * cz;
 +								seen = std::fabs(cx) < limit && std::fabs(cy) < limit;
++								if (seen && arow[cell] >= kStood)
++								{
++									// past it by a little more than the map's grain: a face it lies on, or one before it, hides it
++									const float q = 1.0f / cz;
++									const int sx = std::clamp(static_cast<int>((cx * q * 0.5f + 0.5f) * ShadowSight::W), 0, ShadowSight::W - 1);
++									const int sy = std::clamp(static_cast<int>((cy * q * 0.5f + 0.5f) * ShadowSight::H), 0, ShadowSight::H - 1);
++									seen = sight[static_cast<size_t>(sy) * ShadowSight::W + sx] * (cz * 1.01f + 2.0f * texel) < 1.0f;
++								}
 +							}
 +						}
 +						if (touched)
@@ -4380,6 +4551,8 @@ index 98483f2..58944f3 100644
 +						if (result > kNoHeight && std::fabs(result - old) < kSteady)
 +						{
 +							lrow[cell] = 0;
++							if (touched && std::fabs(drow[cell] - old) < kSteady && arow[cell] < 255)
++								arow[cell]++;
 +							continue;
 +						}
 +						// a cell goes lower (or empty) only when it has come out lower two frames in a row: the edge of a tall thing,
@@ -4395,6 +4568,7 @@ index 98483f2..58944f3 100644
 +						}
 +						lrow[cell] = 0;
 +					}
++					arow[cell] = 0;
 +					local[kind]++;
 +					hrow[cell] = result;
 +					bits |= 1u << (cell >> tile_shift);
@@ -4500,9 +4674,14 @@ index 98483f2..58944f3 100644
 +		return true;
 +	}
 +
-+	// Waits for the map being drawn; true when there is a map to use.
++	// True when there is a map to use. A picture as it is waits for the map being drawn; one in between (PS2_SMOOTH) does not, it goes by
++	// the map as the GPU has it: the map takes longer to draw than such a picture has time for, and each game frame's first ones came late.
 +	bool ShadowReady()
 +	{
++		s_shadow.busy = !s_scene.whole && s_shadow.job.valid() && s_shadow.texture[0] && s_shadow.up[0].built &&
++		                s_shadow.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
++		if (s_shadow.busy)
++			return true;
 +		if (s_shadow.job.valid())
 +		{
 +			const auto started = std::chrono::steady_clock::now();
@@ -4517,6 +4696,9 @@ index 98483f2..58944f3 100644
 +	{
 +		ShadowMapState::Layer& m = s_shadow.layer[which];
 +		GSTexture*& tex = s_shadow.texture[which];
++		if (s_shadow.busy)
++			return s_shadow.up[which].built ? tex : nullptr; // as it is; the map is being drawn on another thread, hands off
++		s_shadow.up[which].built = false;
 +		if (!m.built || m.n <= 0)
 +			return nullptr;
 +		if (tex && tex->GetWidth() != m.n)
@@ -4568,6 +4750,7 @@ index 98483f2..58944f3 100644
 +			}
 +		}
 +		m.dirty.assign(n, 0u);
++		s_shadow.up[which] = {m.n, m.gx, m.gy, m.texel, true, m.triangles, m.ms};
 +		return tex;
 +	}
 +
@@ -4641,9 +4824,17 @@ index 98483f2..58944f3 100644
 +		m.work.swap(m.tris);
 +		m.tris.clear();
 +		m.job = std::async(std::launch::async, [plan, with_near, view, reset]() {
-+			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_shadow.work, view, reset);
++			// one that does not is left out; when the next ones do not either, the place is another one
++			const bool agrees = reset || ShadowAgrees(s_shadow.work, s_shadow.layer[0]);
++			s_shadow.astray = agrees ? 0 : s_shadow.astray + 1;
++			if (!agrees && s_shadow.astray <= 3)
++				return;
++			const bool afresh = reset || !agrees;
++			s_shadow.astray = 0;
++			ShadowSee(s_shadow.work, view);
++			ShadowRaster(0, plan[0].n, plan[0].texel, plan[0].gx, plan[0].gy, s_shadow.work, view, afresh);
 +			if (with_near)
-+				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_shadow.work, view, reset);
++				ShadowRaster(1, plan[1].n, plan[1].texel, plan[1].gx, plan[1].gy, s_shadow.work, view, afresh);
 +		});
 +	}
 +} // namespace
@@ -4821,7 +5012,7 @@ index 98483f2..58944f3 100644
 +		if (shadow_map && colour && lit)
 +		{
 +			// one map's constants (ps_shadowmap, ps_shafts): the camera's frame to its texels and heights, its size and window
-+			const auto map_constants = [&](const ShadowMapState::Layer& m, float* c) {
++			const auto map_constants = [&](const auto& m, float* c) {
 +				c[0] = effects[6];
 +				c[1] = effects[7];
 +				c[2] = effects[12];
@@ -4850,7 +5041,7 @@ index 98483f2..58944f3 100644
 +				c[27] = std::clamp(spread * 600.0f / m.texel, 1.0f, 32.0f);
 +			};
 +			size_t bytes = 0;
-+			const ShadowMapState::Layer& m = s_shadow.layer[0];
++			const ShadowMapState::Uploaded& m = s_shadow.up[0];
 +			if (GSTexture* map = ShadowTexture(0, bytes))
 +			{
 +				// worked out only for the pixels the effects read when they are smaller than the picture (then spread into the copy's
@@ -4864,8 +5055,8 @@ index 98483f2..58944f3 100644
 +				c[29] = step;
 +				g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowMap, depth, map, target, c);
 +				// the near map over it, inside its window (p7.x), fading into the far one by its edge
-+				const ShadowMapState::Layer& close = s_shadow.layer[1];
-+				if (sw.shadow_near > 0 && close.built)
++				const ShadowMapState::Uploaded& close = s_shadow.up[1];
++				if (sw.shadow_near > 0)
 +				{
 +					if (GSTexture* fine = ShadowTexture(1, bytes))
 +					{
@@ -5199,6 +5390,12 @@ index 98483f2..58944f3 100644
 +void GSSetWholePicture(bool whole)
 +{
 +	s_scene.whole = whole;
++}
++
++void GSNextPicture()
++{
++	s_ao = {};
++	s_scene.picture++;
 +}
 +
 +void GSSetSmoothClock(bool on, double vsyncs)
@@ -5539,7 +5736,7 @@ index 98483f2..58944f3 100644
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -5130,6 +7175,158 @@ void GSRendererHW::Draw()
+@@ -5130,6 +7372,158 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
@@ -5698,7 +5895,7 @@ index 98483f2..58944f3 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +7847,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +8044,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -5725,7 +5922,7 @@ index 98483f2..58944f3 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +7980,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +8177,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -5740,7 +5937,7 @@ index 98483f2..58944f3 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -10270,6 +12495,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +12692,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -5750,10 +5947,10 @@ index 98483f2..58944f3 100644
  			{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
 new file mode 100644
-index 0000000..f97f8ec
+index 0000000..c372f8b
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,22 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -5772,6 +5969,8 @@ index 0000000..f97f8ec
 +// the picture drawn next: as the game has it (or as near to it as this game frame's pictures come), or one in between. Only the first go
 +// into the shadow map
 +void GSSetWholePicture(bool whole);
++// a picture was drawn that is not shown (no VSync follows it): what comes next is another one
++void GSNextPicture();
 +// a switch's number as switches.txt has it now (it is read again while the game runs), else as the game started with it, else 0
 +int GSLiveSwitchNumber(const char* name);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h
@@ -6864,7 +7063,7 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..97b6237 100644
+index 375ba70..cabc28f 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
 @@ -14,6 +14,7 @@
@@ -6933,7 +7132,7 @@ index 375ba70..97b6237 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2148 @@ struct Guard
+@@ -599,10 +623,2172 @@ struct Guard
  };
  Guard g_guard;
  
@@ -7038,6 +7237,8 @@ index 375ba70..97b6237 100644
 +	double g_step_ms = 0.0;
 +	bool g_real_done = false;
 +	std::vector<Quad> g_work;
++	const bool g_test_grid = std::getenv("PS2_SMOOTH_DUMP_GRID") != nullptr;
++	double g_test_phase = 0.2, g_test_step = 0.0;
 +	std::vector<s32> g_fx, g_fy;   // per held vertex: where it was (raw), or INT32_MIN for no match
 +	std::vector<s64> g_fz;
 +	std::vector<float> g_scene_from;
@@ -8529,6 +8730,14 @@ index 375ba70..97b6237 100644
 +		}
 +	}
 +
++	// the held picture as it is, drawn once more and not shown (the next one follows on from it): a picture of its own to the lighting, or
++	// the next one, shown, would go without any (at 80 a second about every third game frame: the shadows flashed)
++	void replay_unseen()
++	{
++		replay(g_held, 1.0f);
++		GSNextPicture();
++	}
++
 +	u32 shown_fbp(const PrivRegs& r)
 +	{
 +		return static_cast<u32>(((r.pmode & 2) ? r.dispfb2 : r.dispfb1) & 0x1FF);
@@ -8606,7 +8815,7 @@ index 375ba70..97b6237 100644
 +		if (g_running)
 +		{
 +			if (!g_real_done)
-+				replay(g_held, 1.0f);
++				replay_unseen();
 +			g_running = false;
 +			keep_as_previous(g_held);
 +		}
@@ -8628,7 +8837,7 @@ index 375ba70..97b6237 100644
 +		if (g_running)
 +		{
 +			if (!g_real_done)
-+				replay(g_held, 1.0f);
++				replay_unseen();
 +			g_running = false;
 +			keep_as_previous(g_held);
 +		}
@@ -8721,7 +8930,7 @@ index 375ba70..97b6237 100644
 +			// the game's picture stays: during a schedule its drawings come by the clock; else the picture again, as without smoothing
 +			// (from the buffer the last drawings were shown from)
 +			// (with two drawings a picture the second has only just come: not once more right after it)
-+			const bool just_shown = halves() && g_two_shown && g_vsyncs - g_last_content < 2;
++			const bool just_shown = (halves() || g_test_grid) && g_two_shown && g_vsyncs - g_last_content < 2;
 +			if (!g_running && !just_shown)
 +			{
 +				GSSetSmoothClock(false, 0.0);
@@ -8739,7 +8948,7 @@ index 375ba70..97b6237 100644
 +			// is, which the next picture's drawing follows on from (the GS's registers are the same; only where the vertices are differs a
 +			// little). When it was not near the end, the picture as it is first
 +			if (!g_real_done && g_last_t < 0.75)
-+				replay(g_held, 1.0f);
++				replay_unseen();
 +			g_running = false;
 +			keep_as_previous(g_held);
 +		}
@@ -8747,7 +8956,7 @@ index 375ba70..97b6237 100644
 +		{
 +			// a new picture before the last one's schedule ended: it is drawn as it is first, and the next schedules have fewer drawings
 +			if (!g_real_done)
-+				replay(g_held, 1.0f);
++				replay_unseen();
 +			if (g_k > 1)
 +				cap_down(g_k);
 +			g_log_cut++;
@@ -8805,6 +9014,14 @@ index 375ba70..97b6237 100644
 +		static const bool all_at_once = std::getenv("PS2_SMOOTH_DUMP") != nullptr && !by_the_clock;
 +		if (all_at_once && halves())
 +			k = 2; // whatever this machine's speed
++		// tests: dumped at the places the clock's grid would give (PS2_SMOOTH_DUMP_GRID), which fall unevenly in the game's frames
++		if (all_at_once && g_test_grid)
++		{
++			g_test_step = 60.0 / g_target / 2.0; // of a game frame
++			k = 0;
++			while (g_test_phase + k * g_test_step <= 1.0)
++				k++;
++		}
 +		if (!all_at_once)
 +		{
 +			// by the clock: the drawings that fit in a game frame at the grid's step (at least two, or none in between)
@@ -8920,15 +9137,21 @@ index 375ba70..97b6237 100644
 +	{
 +		using clock = std::chrono::steady_clock;
 +		const bool last = g_next == g_k - 1;
-+		const float t = static_cast<float>(g_next + 1) / static_cast<float>(g_k);
++		const float t = g_test_grid ? static_cast<float>(std::min(1.0, g_test_phase + g_next * g_test_step)) : static_cast<float>(g_next + 1) / static_cast<float>(g_k);
 +		const auto before = clock::now();
 +		GSSetWholePicture(last);
-+		replay(g_held, last ? 1.0f : t);
++		replay(g_held, last && !g_test_grid ? 1.0f : t);
 +		GSSetWholePicture(true);
 +		present(static_cast<double>(g_last_content) + 2.0 * t);
 +		note_cost(std::chrono::duration<double, std::milli>(clock::now() - before).count());
 +		g_log_presents++;
 +		dump_picture(g_last_content, g_next, g_k);
++		if (last && g_test_grid)
++		{
++			g_test_phase += g_k * g_test_step - 1.0;
++			if (t < 0.75f) // as vblank does
++				replay_unseen();
++		}
 +		if (last)
 +		{
 +			// a drawing came too late: one fewer next time; none: a little closer to as many as asked for
@@ -9082,7 +9305,7 @@ index 375ba70..97b6237 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2788,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +2812,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -9095,7 +9318,7 @@ index 375ba70..97b6237 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2801,7 @@ void gif_reset()
+@@ -635,6 +2825,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -9103,7 +9326,7 @@ index 375ba70..97b6237 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2810,7 @@ void reset(bool power_on)
+@@ -643,6 +2834,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -9111,7 +9334,7 @@ index 375ba70..97b6237 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2820,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +2844,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -9126,7 +9349,7 @@ index 375ba70..97b6237 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2836,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +2860,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -9147,7 +9370,7 @@ index 375ba70..97b6237 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2858,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +2882,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -9155,7 +9378,7 @@ index 375ba70..97b6237 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2875,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +2899,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -9163,7 +9386,7 @@ index 375ba70..97b6237 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2883,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +2907,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -9171,7 +9394,7 @@ index 375ba70..97b6237 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2891,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +2915,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -9199,7 +9422,7 @@ index 375ba70..97b6237 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +2975,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +2999,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -9211,7 +9434,7 @@ index 375ba70..97b6237 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +2988,7 @@ void wait_idle()
+@@ -785,6 +3012,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -9219,7 +9442,7 @@ index 375ba70..97b6237 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3099,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3123,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -9227,7 +9450,7 @@ index 375ba70..97b6237 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3134,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3158,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -9235,7 +9458,7 @@ index 375ba70..97b6237 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3162,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3186,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -9243,7 +9466,7 @@ index 375ba70..97b6237 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3196,26 @@ BackendStats stats()
+@@ -989,8 +3220,26 @@ BackendStats stats()
  	return s;
  }
  
@@ -9270,7 +9493,7 @@ index 375ba70..97b6237 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3225,7 @@ void close()
+@@ -1000,7 +3249,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

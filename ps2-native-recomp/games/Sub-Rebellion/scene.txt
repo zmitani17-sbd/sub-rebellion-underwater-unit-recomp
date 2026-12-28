@@ -9,7 +9,7 @@ screen 268e20
 light 230690
 # The sonar ping: CSN_LiveFunction, its per-frame function (the object in a0); PS2_SONAR_RANGE (percent) makes it reach farther.
 sonar 165178
-# What gives light besides the sun, for the lamps by rays (PS2_RAY_LIGHTS; without that switch nothing is done with them): the sprites of
+# What gives light besides the sun, for the lamps by rays (PS2_RAY_LIGHTS with PS2_RAY_BLASTS=1; without them nothing is done with these): the sprites of
 # blasts and shots, blasts' cores, and the four kinds of torpedo in flight (not those still on the sub). The renderer puts what lies close
 # together into one lamp and lets each come up and fade evenly (GSRendererHW.cpp, GlowTake), so nothing blinks with a shot.
 lamp 11c390 30 40 50 300 flash=10

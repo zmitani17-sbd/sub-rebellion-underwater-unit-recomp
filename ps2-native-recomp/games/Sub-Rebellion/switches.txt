@@ -64,8 +64,8 @@ PS2_SHADOW_MAP=0
 # The same shadows by rays through the scene's own triangles instead of the map, so many rays a pixel (8 is a good number; 1 = hard edges). For
 # cards with ray tracing (Direct3D 12 with DXR 1.1, or Vulkan with ray queries); on others the map draws them. Live in the game on Direct3D 12.
 PS2_RAY_SHADOWS=0
-# Lamps by rays, so many a pixel (4 is a good number): the sub's headlight (PS2_HEADLIGHTS sets how bright), blasts, shots and torpedoes light the
-# place, and what stands in the way casts shadows in their light and in its glow in the water. Needs PS2_SHADOW_MAP or PS2_RAY_SHADOWS on, and a
+# The sub's headlight by rays, so many a pixel (4 is a good number; PS2_HEADLIGHTS sets how bright): what stands in the way casts shadows in its
+# light and in its glow in the water. Weapons do not change the light, unless PS2_RAY_BLASTS=1 is added. Needs PS2_SHADOW_MAP or PS2_RAY_SHADOWS on, and a
 # card with ray tracing.
 PS2_RAY_LIGHTS=0
 # The water's surface mirrors the place by rays (1 = on): true shapes, also of what is off the screen. PS2_REFLECTIONS sets how strong. Needs the

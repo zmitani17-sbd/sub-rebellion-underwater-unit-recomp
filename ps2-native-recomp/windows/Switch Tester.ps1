@@ -31,7 +31,7 @@ $Stable = [ordered]@{
     PS2_AO = '50'; PS2_AO_RADIUS = '6'; PS2_SHADOWS = '0'; PS2_GODRAYS = '0'; PS2_GODRAY_STREAKS = '75'; PS2_GODRAY_DENSITY = '160'
     PS2_REFLECTIONS = '50'; PS2_GLINTS = '0'; PS2_WATER_COLOUR = '50'; PS2_BLOOM = '30'; PS2_BLOOM_THRESHOLD = '80'
     PS2_CAUSTICS = '0'; PS2_CAUSTICS_WORLD = '0'; PS2_ABSORPTION = '0'; PS2_MURK = '0'; PS2_MURK_DISTANCE = '2500'; PS2_SHIMMER = '0'
-    PS2_REFLECTION_FILL = '0'; PS2_LENS = '0'; PS2_SHADOW_MAP = '0'; PS2_RAY_SHADOWS = '0'; PS2_RAY_LIGHTS = '0'; PS2_RAY_REFLECTIONS = '0'; PS2_FSR = '0'; PS2_SHADOW_MAP_SIZE = '2048'; PS2_SHADOW_MAP_RANGE = '1600'
+    PS2_REFLECTION_FILL = '0'; PS2_LENS = '0'; PS2_SHADOW_MAP = '0'; PS2_RAY_SHADOWS = '0'; PS2_RAY_LIGHTS = '0'; PS2_RAY_REFLECTIONS = '0'; PS2_FSR = '0'; PS2_CARD_AWAKE = '0'; PS2_SHADOW_MAP_SIZE = '2048'; PS2_SHADOW_MAP_RANGE = '1600'
     PS2_SHADOW_SOFTNESS = '100'; PS2_SHADOW_PLAYER = '1'; PS2_WATER_STEADY = '1'; PS2_SUB_LIGHTS = '0'; PS2_SURFACE_WINDOW = '0'
     PS2_HEADLIGHTS = '0'; PS2_DISTANCE_BLUR = '0'; PS2_GODRAY_MAP = '0'; PS2_LIGHT_TEMPORAL = '0'; PS2_SHADOW_NEAR = '0'
     PS2_SHADOW_NEAR_RANGE = '400'; PS2_VU1_GUARD_BAND = '6'
@@ -84,9 +84,11 @@ $State = [pscustomobject]@{
     Index = 0; Passed = [ordered]@{}; Forced = [ordered]@{}; Off = $false; StepStart = Get-Date; Finished = $false; Kept = $false; Counter = 0
     Refreshing = $false; Results = New-Object System.Collections.ArrayList; Smooth = '0'; SmoothOn = '60'
 }
+$AwakeOn = '8' # threads of the card that keep its clock up (PS2_CARD_AWAKE)
 # Smooth motion as switches.txt has it now; the box puts back the same rate (60 when it was off)
 foreach ($line in $OriginalLines) {
     if ($line -match '^\s*PS2_FSR\s*=\s*([1-5])\s*$') { $State.Forced['PS2_FSR'] = $Matches[1] }
+    if ($line -match '^\s*PS2_CARD_AWAKE\s*=\s*([1-9]\d*)\s*$') { $State.Forced['PS2_CARD_AWAKE'] = $Matches[1]; $AwakeOn = $Matches[1] }
     if ($line -match '^\s*PS2_SMOOTH\s*=\s*(\d+)') { $State.Smooth = $Matches[1]; if ([int]$Matches[1] -gt 0) { $State.SmoothOn = $Matches[1] } }
 }
 
@@ -121,6 +123,7 @@ function Refresh-Effects {
         $clbEffects.SetItemChecked($i, $v -gt 0)
     }
     $cmbFsr.SelectedIndex = [math]::Max(0, [array]::IndexOf($FsrModes, [string]$set['PS2_FSR']))
+    $chkAwake.Checked = ([string]$set['PS2_CARD_AWAKE'] -ne '0')
     $State.Refreshing = $false
 }
 
@@ -384,8 +387,12 @@ $form.Controls.Add($btnClear)
 $lblFxNote = New-Object System.Windows.Forms.Label
 $lblFxNote.Text = "An effect's own step turns it on again for its test."
 $lblFxNote.ForeColor = [System.Drawing.Color]::DimGray
-$lblFxNote.SetBounds(770, 590, 296, 36)
+$lblFxNote.SetBounds(770, 610, 296, 20)
 $form.Controls.Add($lblFxNote)
+$chkAwake = New-Object System.Windows.Forms.CheckBox
+$chkAwake.Text = 'Keep the card awake (steadier 160)'
+$chkAwake.SetBounds(770, 586, 296, 24)
+$form.Controls.Add($chkAwake)
 
 $lstDone = New-Object System.Windows.Forms.ListBox
 $lstDone.SetBounds(12, 514, 470, 110)
@@ -461,6 +468,18 @@ $cmbFsr.Add_SelectedIndexChanged({
     [System.IO.File]::WriteAllLines($Backup, [string[]]$kept, (New-Object System.Text.UTF8Encoding($false)))
     $State.StepStart = Get-Date
     Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): FSR $($cmbFsr.SelectedItem) (PS2_FSR=$mode)" -Encoding UTF8
+})
+$chkAwake.Add_CheckedChanged({
+    if ($State.Refreshing) { return }
+    $value = $(if ($chkAwake.Checked) { $AwakeOn } else { '0' })
+    $State.Forced['PS2_CARD_AWAKE'] = $value
+    $State.Counter++
+    Write-Switches (Current-Set (-not $State.Off)) (Live-Tag)
+    # in the saved copy too, which is put back when this window closes
+    $kept = @([System.IO.File]::ReadAllLines($Backup) | Where-Object { $_ -notmatch '^\s*PS2_CARD_AWAKE\s*=' }) + "PS2_CARD_AWAKE=$value"
+    [System.IO.File]::WriteAllLines($Backup, [string[]]$kept, (New-Object System.Text.UTF8Encoding($false)))
+    $State.StepStart = Get-Date
+    Add-Content -Path $Txt -Value "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')  at step $($State.Index + 1): keep the card awake $(if ($chkAwake.Checked) { 'on' } else { 'off' }) (PS2_CARD_AWAKE=$value)" -Encoding UTF8
 })
 $clbEffects.Add_ItemCheck({
     param($sender, $e)

@@ -842,10 +842,10 @@ index 0000000..9d4a3e5
 +#endif
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl b/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl
 new file mode 100644
-index 0000000..cbeaddc
+index 0000000..7884423
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/rayshadow.hlsl
-@@ -0,0 +1,364 @@
+@@ -0,0 +1,402 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -927,12 +927,44 @@ index 0000000..cbeaddc
 +	return t >= 0.0 && t < near && !own ? trace_from(from, d, near, own) : t;
 +}
 +
++// most of the picture lies wholly in the sun or wholly in the shade, and there the rays of every pixel say the same. So the shadows are worked
++// out for every second pixel each way first (samp1, p7.xy its size), and a pixel takes that where the sixteen around it agree and it lies on
++// the surface of the four nearest; only the others, on the edges, send rays of their own
++bool from_coarse(int2 at, float d, out float lit)
++{
++	lit = 1.0;
++	if (p7.x < 1.0)
++		return false;
++	int2 last = int2(p7.xy) - 1;
++	int2 base = int2(floor((float2(at) + 0.5) / p5.xy * p7.xy - 0.5));
++	float lo = 1.0, hi = 0.0;
++	for (int y = -1; y <= 2; y++)
++		for (int x = -1; x <= 2; x++)
++		{
++			float a = samp1.Load(int3(clamp(base + int2(x, y), int2(0, 0), last), 0)).a;
++			lo = min(lo, a);
++			hi = max(hi, a);
++		}
++	lit = (lo + hi) * 0.5;
++	if (hi - lo > 1.5 / 255.0)
++		return false;
++	int2 a0 = clamp(int2((float2(base) + 0.5) / p7.xy * p5.xy), int2(0, 0), int2(p5.xy) - 1);
++	int2 a1 = clamp(int2((float2(base) + 1.5) / p7.xy * p5.xy), int2(0, 0), int2(p5.xy) - 1);
++	float d00 = samp0.Load(int3(a0, 0)), d10 = samp0.Load(int3(a1.x, a0.y, 0)), d01 = samp0.Load(int3(a0.x, a1.y, 0)), d11 = samp0.Load(int3(a1, 0));
++	if (min(min(d00, d10), min(d01, d11)) <= 0.0)
++		return false;
++	// the depth runs straight across a flat surface
++	float2 w = float2(at - a0) / float2(max(a1 - a0, int2(1, 1)));
++	float flat_d = lerp(lerp(d00, d10, w.x), lerp(d01, d11, w.x), w.y);
++	return abs(d - flat_d) < abs(d - p0.x) * 0.01;
++}
++
 +float4 ps_main(VS_OUT input) : SV_Target0
 +{
 +	int2 at = int2(input.tex * p5.xy);
 +	float4 here = point_at(at);
 +	float lit = 1.0;
-+	if (here.w > 0.0)
++	if (here.w > 0.0 && !from_coarse(at, samp0.Load(int3(at, 0)), lit))
 +	{
 +		float3 pos = here.xyz;
 +		int s = max(int(p5.z), 1);
@@ -950,19 +982,25 @@ index 0000000..cbeaddc
 +		float facing = dot(nrm, normalize(p4.xyz));
 +		float near = p6.w * (1.0 + pos.z / 4000.0) * smoothstep(0.0, 0.2, facing);
 +		bool own;
-+		float above = trace(from, float3(0.0, 0.0, 1.0), near, own);
 +		int rays = int(p5.w);
++		bool soft = rays > 1 && p6.y > 0.0;
++		own = false;
++		float above = soft ? -1.0 : trace(from, float3(0.0, 0.0, 1.0), near, own);
 +		float blocked = above >= 0.0 ? 1.0 : 0.0;
 +		float found = blocked;
 +		float sum = max(above, 0.0);
-+		if (rays > 1 && p6.y > 0.0)
++		if (soft)
 +		{
-+			// the turn of the pattern, fixed in the world, so the grain stays put as the camera moves
-+			float turn = noise(floor(from.xy * 2.0)) * 6.2831853;
-+			for (int i = 1; i < rays; i++)
++			// four by four pixels share one pattern of sixteen times as many rays, spread evenly over the sun; ps_shadowfill takes their mean, so
++			// an edge is a smooth slope. (With a pattern of its own for every place in the world the sub went through a soft edge in patches)
++			int2 cell = int2(input.pos.xy) & 3;
++			static const int order[16] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
++			int part = order[cell.y * 4 + cell.x];
++			for (int i = 0; i < rays; i++)
 +			{
-+				float r = sqrt((float(i) + 0.5) / float(rays)) * p6.y;
-+				float t = float(i) * 2.3999632 + turn;
++				float n = float(i * 16 + part);
++				float r = sqrt((n + 0.5) / float(rays * 16)) * p6.y;
++				float t = n * 2.3999632;
 +				bool o;
 +				float a = trace(from, normalize(float3(cos(t) * r, sin(t) * r, 1.0)), near, o);
 +				if (a >= 0.0)
@@ -1212,10 +1250,10 @@ index 0000000..cbeaddc
 +}
 diff --git a/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
 new file mode 100644
-index 0000000..8b07f71
+index 0000000..341925c
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/dx11/scenelight.fx
-@@ -0,0 +1,1477 @@
+@@ -0,0 +1,1506 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2385,13 +2423,42 @@ index 0000000..8b07f71
 +
 +// ps_shadowfill: samp0 the shadow pass's result at the effects' size (alpha); p0.xy: that size. Writes alpha only, into the picture's copy:
 +// each pixel takes the effects pixel it lies in (the one the effects read is in it).
++// With p0.z set (the sun's rays, rayshadow) the sixteen effects pixels around count together where they lie on the same surface: each sent
++// a sixteenth of the rays. samp1 is the depth then, p1.xy its size and p0.w its value for nothing (A). An edge without any slope stays as sharp as it is.
 +float4 ps_shadowfill(PS_INPUT input) : SV_Target0
 +{
 +	g_tex = input.t;
 +	g_pixel = input.p.xy;
 +	float4 o_col0 = (float4)0;
 +	int2 size = ((int2)(p0.xy));
-+	o_col0 = float4(0.0, 0.0, 0.0, Texture.Load(int3(clamp(((int2)(g_tex * p0.xy)), ((int2)(0)), size - 1), 0)).a);
++	int2 own = clamp(((int2)(g_tex * p0.xy)), ((int2)(0)), size - 1);
++	float lit = Texture.Load(int3(own, 0)).a;
++	if (p0.z > 0.0)
++	{
++		int2 full = ((int2)(p1.xy));
++		float here = Colour.Load(int3(clamp(((int2)(g_tex * p1.xy)), ((int2)(0)), full - 1), 0)).r - p0.w;
++		int2 first = ((int2)(floor(g_tex * p0.xy - 1.5)));
++		float sum = 0.0, count = 0.0;
++		bool slope = false;
++		[loop] for (int j = 0; j < 4; j++)
++		{
++			[loop] for (int i = 0; i < 4; i++)
++			{
++				int2 at = clamp(first + int2(i, j), ((int2)(0)), size - 1);
++				float d = Colour.Load(int3(clamp(((int2)((((float2)(at)) + 0.5) / p0.xy * p1.xy)), ((int2)(0)), full - 1), 0)).r - p0.w;
++				if (here > 0.0 && abs(d - here) < here * 0.04)
++				{
++					float a = Texture.Load(int3(at, 0)).a;
++					sum += a;
++					count += 1.0;
++					slope = slope || (a > 0.02 && a < 0.98);
++				}
++			}
++		}
++		if (slope && count > 1.5)
++			lit = sum / count;
++	}
++	o_col0 = float4(0.0, 0.0, 0.0, lit);
 +	return o_col0;
 +}
 +
@@ -2772,10 +2839,10 @@ index 0000000..eca6160
 +}
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl
 new file mode 100644
-index 0000000..74ac9ca
+index 0000000..537e266
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/rayshadow.glsl
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,389 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -2797,7 +2864,7 @@ index 0000000..74ac9ca
 +	vec4 p7;
 +};
 +layout(set = 0, binding = 0) uniform sampler2D samp0; // the depth
-+layout(set = 0, binding = 1) uniform sampler2D samp1; // RAY_LIGHT: the picture
++layout(set = 0, binding = 1) uniform sampler2D samp1; // RAY_LIGHT: the picture; else the shadows of every second pixel, when p7.x is not 0
 +layout(set = 1, binding = 0) uniform accelerationStructureEXT scene;
 +layout(location = 0) in vec2 v_tex;
 +layout(location = 0) out vec4 o_col0;
@@ -2851,12 +2918,44 @@ index 0000000..74ac9ca
 +}
 +
 +#ifndef RAY_LIGHT
++// most of the picture lies wholly in the sun or wholly in the shade, and there the rays of every pixel say the same. So the shadows are worked
++// out for every second pixel each way first (samp1, p7.xy its size), and a pixel takes that where the sixteen around it agree and it lies on
++// the surface of the four nearest; only the others, on the edges, send rays of their own
++bool from_coarse(ivec2 at, float d, out float lit)
++{
++	lit = 1.0;
++	if (p7.x < 1.0)
++		return false;
++	ivec2 last = ivec2(p7.xy) - 1;
++	ivec2 base = ivec2(floor((vec2(at) + 0.5) / p5.xy * p7.xy - 0.5));
++	float lo = 1.0, hi = 0.0;
++	for (int y = -1; y <= 2; y++)
++		for (int x = -1; x <= 2; x++)
++		{
++			float a = texelFetch(samp1, clamp(base + ivec2(x, y), ivec2(0), last), 0).a;
++			lo = min(lo, a);
++			hi = max(hi, a);
++		}
++	lit = (lo + hi) * 0.5;
++	if (hi - lo > 1.5 / 255.0)
++		return false;
++	ivec2 a0 = clamp(ivec2((vec2(base) + 0.5) / p7.xy * p5.xy), ivec2(0, 0), ivec2(p5.xy) - 1);
++	ivec2 a1 = clamp(ivec2((vec2(base) + 1.5) / p7.xy * p5.xy), ivec2(0, 0), ivec2(p5.xy) - 1);
++	float d00 = texelFetch(samp0, a0, 0).r, d10 = texelFetch(samp0, ivec2(a1.x, a0.y), 0).r, d01 = texelFetch(samp0, ivec2(a0.x, a1.y), 0).r, d11 = texelFetch(samp0, a1, 0).r;
++	if (min(min(d00, d10), min(d01, d11)) <= 0.0)
++		return false;
++	// the depth runs straight across a flat surface
++	vec2 w = vec2(at - a0) / vec2(max(a1 - a0, ivec2(1, 1)));
++	float flat_d = mix(mix(d00, d10, w.x), mix(d01, d11, w.x), w.y);
++	return abs(d - flat_d) < abs(d - p0.x) * 0.01;
++}
++
 +void main()
 +{
 +	ivec2 at = ivec2(v_tex * p5.xy);
 +	vec4 here = point_at(at);
 +	float lit = 1.0;
-+	if (here.w > 0.0)
++	if (here.w > 0.0 && !from_coarse(at, texelFetch(samp0, at, 0).r, lit))
 +	{
 +		vec3 pos = here.xyz;
 +		int s = max(int(p5.z), 1);
@@ -2874,18 +2973,24 @@ index 0000000..74ac9ca
 +		float facing = dot(nrm, normalize(p4.xyz));
 +		float near = p6.w * (1.0 + pos.z / 4000.0) * smoothstep(0.0, 0.2, facing);
 +		bool own;
-+		float above = trace(from, vec3(0.0, 0.0, 1.0), near, own);
 +		int rays = int(p5.w);
++		bool soft = rays > 1 && p6.y > 0.0;
++		own = false;
++		float above = soft ? -1.0 : trace(from, vec3(0.0, 0.0, 1.0), near, own);
 +		float blocked = above >= 0.0 ? 1.0 : 0.0;
 +		float found = blocked, sum = max(above, 0.0);
-+		if (rays > 1 && p6.y > 0.0)
++		if (soft)
 +		{
-+			// the turn of the pattern, fixed in the world, so the grain stays put as the camera moves
-+			float turn = noise(floor(from.xy * 2.0)) * 6.2831853;
-+			for (int i = 1; i < rays; i++)
++			// four by four pixels share one pattern of sixteen times as many rays, spread evenly over the sun; ps_shadowfill takes their mean, so
++			// an edge is a smooth slope. (With a pattern of its own for every place in the world the sub went through a soft edge in patches)
++			ivec2 cell = ivec2(gl_FragCoord.xy) & 3;
++			const int order[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
++			int part = order[cell.y * 4 + cell.x];
++			for (int i = 0; i < rays; i++)
 +			{
-+				float r = sqrt((float(i) + 0.5) / float(rays)) * p6.y;
-+				float t = float(i) * 2.3999632 + turn;
++				float n = float(i * 16 + part);
++				float r = sqrt((n + 0.5) / float(rays * 16)) * p6.y;
++				float t = n * 2.3999632;
 +				bool o;
 +				float a = trace(from, normalize(vec3(cos(t) * r, sin(t) * r, 1.0)), near, o);
 +				if (a >= 0.0)
@@ -3129,10 +3234,10 @@ index 0000000..74ac9ca
 +#endif
 diff --git a/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
 new file mode 100644
-index 0000000..d44a8b2
+index 0000000..4c14559
 --- /dev/null
 +++ b/pcsx2-gs/bin/resources/shaders/vulkan/scenelight.glsl
-@@ -0,0 +1,1440 @@
+@@ -0,0 +1,1469 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -4292,10 +4397,39 @@ index 0000000..d44a8b2
 +
 +// ps_shadowfill: samp0 the shadow pass's result at the effects' size (alpha); p0.xy: that size. Writes alpha only, into the picture's copy:
 +// each pixel takes the effects pixel it lies in (the one the effects read is in it).
++// With p0.z set (the sun's rays, rayshadow) the sixteen effects pixels around count together where they lie on the same surface: each sent
++// a sixteenth of the rays. samp1 is the depth then, p1.xy its size and p0.w its value for nothing (A). An edge without any slope stays as sharp as it is.
 +void ps_shadowfill()
 +{
 +	ivec2 size = ivec2(p0.xy);
-+	o_col0 = vec4(0.0, 0.0, 0.0, texelFetch(samp0, clamp(ivec2(v_tex * p0.xy), ivec2(0), size - 1), 0).a);
++	ivec2 own = clamp(ivec2(v_tex * p0.xy), ivec2(0), size - 1);
++	float lit = texelFetch(samp0, own, 0).a;
++	if (p0.z > 0.0)
++	{
++		ivec2 full = ivec2(p1.xy);
++		float here = texelFetch(samp1, clamp(ivec2(v_tex * p1.xy), ivec2(0), full - 1), 0).r - p0.w;
++		ivec2 first = ivec2(floor(v_tex * p0.xy - 1.5));
++		float sum = 0.0, count = 0.0;
++		bool slope = false;
++		for (int j = 0; j < 4; j++)
++		{
++			for (int i = 0; i < 4; i++)
++			{
++				ivec2 at = clamp(first + ivec2(i, j), ivec2(0), size - 1);
++				float d = texelFetch(samp1, clamp(ivec2((vec2(at) + 0.5) / p0.xy * p1.xy), ivec2(0), full - 1), 0).r - p0.w;
++				if (here > 0.0 && abs(d - here) < here * 0.04)
++				{
++					float a = texelFetch(samp0, at, 0).a;
++					sum += a;
++					count += 1.0;
++					slope = slope || (a > 0.02 && a < 0.98);
++				}
++			}
++		}
++		if (slope && count > 1.5)
++			lit = sum / count;
++	}
++	o_col0 = vec4(0.0, 0.0, 0.0, lit);
 +}
 +
 +// ps_waterprobe: the water's own colour, steady from frame to frame, into a target of one pixel. samp0 the depth (whole pixels), samp1 the
@@ -4623,10 +4757,19 @@ index 5b31a59..dfb4584 100644
  
  	#define PRIM_REG_MASK 0x7FF
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
-index 9ef0233..bd3356c 100644
+index 9ef0233..091502b 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Common/GSDevice.h
-@@ -1495,6 +1495,54 @@ protected:
+@@ -14,6 +14,8 @@
+ #include "GS/GSExtra.h"
+ #include <array>
+ #include <span>
++#include <utility>
++#include <vector>
+ 
+ enum class Filter
+ {
+@@ -1495,6 +1497,54 @@ protected:
  	virtual void DoFXAA(GSTexture* sTex, GSTexture* dTex) = 0;
  	virtual void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) = 0;
  
@@ -4662,11 +4805,11 @@ index 9ef0233..bd3356c 100644
 +
 +	/// ps2-native-recomp (PS2_RAY_SHADOWS): whether this card and driver can send rays through triangles.
 +	virtual bool HasRays() { return false; }
-+	/// The triangles the rays go through, nine floats each: the world's (kept until they are given again; null leaves them as they are) and
-+	/// the player's sub. False when there is nothing to send rays through.
-+	virtual bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) { return false; }
++	/// The triangles the rays go through, nine floats each: the place's, which stand still, and what else there is (both kept until they are
++	/// given again; null leaves them as they are, a count of 0 takes them away) and the player's sub. False when there is nothing to send rays through.
++	virtual bool SetRayScene(const float* place, u32 place_count, const float* world, u32 world_count, const float* player, u32 player_count) { return false; }
 +	/// How much of the sun reaches each pixel, into target's alpha (shaders/vulkan/rayshadow.glsl, with its constants).
-+	virtual void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) {}
++	virtual void DoRayShadow(GSTexture* depth, GSTexture* coarse, GSTexture* target, const float params[32]) {}
 +	/// One lamp's light with its shadows (PS2_RAY_LIGHTS, the same file's light_at), added to target; picture: a copy of what is lit.
 +	virtual void DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]) {}
 +
@@ -4680,6 +4823,17 @@ index 9ef0233..bd3356c 100644
 +
  	/// Resolves CAS shader includes for the specified source.
  	static bool GetCASShaderSource(std::string* source);
+ 
+@@ -1610,6 +1660,10 @@ public:
+ 	/// Returns a string of information about the graphics driver being used.
+ 	virtual std::string GetDriverInfo() const = 0;
+ 
++	/// ps2-native-recomp (PS2_CARD_TIMES): what the card's time went to since the last call, by the kind of work, in ms. Empty where a
++	/// backend does not measure it, or it was not asked for. dearest: the same for the one list of commands that took longest.
++	virtual std::vector<std::pair<const char*, double>> TakeCardTimes(std::vector<std::pair<const char*, double>>& dearest) { return {}; }
++
+ 	/// Enables/disables GPU frame timing.
+ 	virtual bool SetGPUTimingEnabled(bool enabled) = 0;
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX11/GSDevice11.cpp
 index b1fb44d..1f80dea 100644
@@ -4826,11 +4980,384 @@ index b605ce2..270a117 100644
  	struct
  	{
  		wil::com_ptr_nothrow<ID3D11DepthStencilState> dss;
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSAwake12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSAwake12.h
+new file mode 100644
+index 0000000..4ebca4f
+--- /dev/null
++++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSAwake12.h
+@@ -0,0 +1,226 @@
++// SPDX-FileCopyrightText: 2026 ps2-native-recomp
++// SPDX-License-Identifier: GPL-3.0+
++
++// PS2_CARD_AWAKE: keeps the card's clock up between pictures. Drawing a picture of this game takes a card a few milliseconds, then it waits
++// for the next; seeing itself half idle it lowers its clock, and the next picture that takes a little more is late, though the card could
++// do it easily (measured on an RX 9070 XT: about 68 % busy at every setting, and the same work three times as long from one picture to the
++// next). So one single thread of it counts (or as many as PS2_CARD_AWAKE says), on a queue of its own beside the drawing, for as long as pictures come: one of thousands, but
++// the card is not idle. (PCSX2 does the like while it waits for the card, "spin GPU during readbacks".) It costs some power.
++// By itself (plain Direct3D 12, nothing of the renderer), so a test can use it as it is.
++#pragma once
++
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <d3d12.h>
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++
++class GSAwake12
++{
++public:
++	// compiled as cs_5_0 or later, entry main
++	static constexpr const char* kShader = R"(
++RWByteAddressBuffer o : register(u0);
++cbuffer c : register(b0) { uint n; };
++[numthreads(1, 1, 1)] void main()
++{
++	uint x = n;
++	[loop] for (uint i = 0; i < n; i++)
++		x = (x * 1664525u + 1013904223u) ^ (x >> 13);
++	o.Store(0, x);
++}
++)";
++
++	~GSAwake12() { Destroy(); }
++	bool Usable() const { return m_queue != nullptr; }
++	double LastMs() const { return m_last_ms; }
++	uint32_t Count() const { return m_count; }
++
++	bool Create(ID3D12Device* device, const void* shader, size_t size)
++	{
++		m_device = device;
++		m_device->AddRef();
++		const D3D12_COMMAND_QUEUE_DESC queue = {D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE};
++		HRESULT hr = m_device->CreateCommandQueue(&queue, IID_PPV_ARGS(&m_queue));
++		if (SUCCEEDED(hr))
++			hr = m_device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m_fence));
++		if (SUCCEEDED(hr))
++			hr = m_queue->GetTimestampFrequency(&m_frequency);
++
++		D3D12_ROOT_PARAMETER p[2] = {};
++		p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
++		p[0].Constants = {0, 0, 1};
++		p[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
++		const D3D12_ROOT_SIGNATURE_DESC desc = {2, p, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_NONE};
++		ID3DBlob* blob = nullptr;
++		ID3DBlob* errors = nullptr;
++		const auto serialize = reinterpret_cast<decltype(&D3D12SerializeRootSignature)>(
++			reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"d3d12.dll"), "D3D12SerializeRootSignature")));
++		if (SUCCEEDED(hr))
++			hr = serialize ? serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors) : E_FAIL;
++		if (SUCCEEDED(hr))
++			hr = m_device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&m_root));
++		Free(blob);
++		Free(errors);
++		D3D12_COMPUTE_PIPELINE_STATE_DESC pso = {};
++		pso.pRootSignature = m_root;
++		pso.CS = {shader, size};
++		if (SUCCEEDED(hr))
++			hr = m_device->CreateComputePipelineState(&pso, IID_PPV_ARGS(&m_pipeline));
++
++		const D3D12_QUERY_HEAP_DESC times = {D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kSlots * 2};
++		if (SUCCEEDED(hr))
++			hr = m_device->CreateQueryHeap(&times, IID_PPV_ARGS(&m_times));
++		if (SUCCEEDED(hr))
++			hr = Buffer(16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, &m_out);
++		if (SUCCEEDED(hr))
++			hr = Buffer(kSlots * 2 * sizeof(uint64_t), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, &m_back);
++		for (Slot& s : m_slots)
++		{
++			if (SUCCEEDED(hr))
++				hr = m_device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&s.allocator));
++			if (SUCCEEDED(hr))
++				hr = m_device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, s.allocator, nullptr, IID_PPV_ARGS(&s.list));
++			if (SUCCEEDED(hr))
++				hr = s.list->Close();
++		}
++		if (SUCCEEDED(hr))
++			return true;
++		std::fprintf(stderr, "[awake] not used: 0x%08lx\n", static_cast<unsigned long>(hr));
++		Destroy();
++		return false;
++	}
++
++	// once a picture: two stretches of counting are always waiting or under way, each about as long as a picture at 120 a second. When no
++	// more pictures come they run out by themselves
++	// threads: how many count at once (each is one of the thousands a card runs)
++	void Tick(uint32_t threads)
++	{
++		m_threads = std::clamp<uint32_t>(threads, 1, 256);
++		if (!Usable())
++			return;
++		const uint64_t done = m_fence->GetCompletedValue();
++		if (done == UINT64_MAX) // the device is gone
++			return;
++		for (; m_read < done; m_read++)
++			Measure(static_cast<uint32_t>(m_read % kSlots));
++		while (m_given - done < 2)
++			if (!Give())
++				return;
++	}
++
++	void Destroy()
++	{
++		if (m_fence && m_given && m_fence->GetCompletedValue() < m_given)
++			if (const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr))
++			{
++				if (SUCCEEDED(m_fence->SetEventOnCompletion(m_given, event)))
++					WaitForSingleObject(event, 1000);
++				CloseHandle(event);
++			}
++		for (Slot& s : m_slots)
++		{
++			Free(s.list);
++			Free(s.allocator);
++		}
++		Free(m_back);
++		Free(m_out);
++		Free(m_times);
++		Free(m_pipeline);
++		Free(m_root);
++		Free(m_fence);
++		Free(m_queue);
++		Free(m_device);
++		m_given = m_read = 0;
++	}
++
++private:
++	static constexpr uint32_t kSlots = 4;
++	static constexpr double kMs = 8.0;
++	struct Slot
++	{
++		ID3D12CommandAllocator* allocator = nullptr;
++		ID3D12GraphicsCommandList* list = nullptr;
++		uint32_t count = 0;
++	};
++
++	template <class T>
++	static void Free(T*& p)
++	{
++		if (p)
++			p->Release();
++		p = nullptr;
++	}
++
++	HRESULT Buffer(UINT64 size, D3D12_HEAP_TYPE type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, ID3D12Resource** out)
++	{
++		D3D12_RESOURCE_DESC desc = {};
++		desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
++		desc.Width = size;
++		desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
++		desc.SampleDesc.Count = 1;
++		desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
++		desc.Flags = flags;
++		D3D12_HEAP_PROPERTIES heap = {};
++		heap.Type = type;
++		return m_device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(out));
++	}
++
++	bool Give()
++	{
++		const uint32_t i = static_cast<uint32_t>(m_given % kSlots);
++		Slot& s = m_slots[i];
++		if (FAILED(s.allocator->Reset()) || FAILED(s.list->Reset(s.allocator, m_pipeline)))
++			return false;
++		s.count = m_count;
++		s.list->SetComputeRootSignature(m_root);
++		s.list->SetComputeRoot32BitConstant(0, s.count, 0);
++		s.list->SetComputeRootUnorderedAccessView(1, m_out->GetGPUVirtualAddress());
++		s.list->EndQuery(m_times, D3D12_QUERY_TYPE_TIMESTAMP, i * 2);
++		s.list->Dispatch(m_threads, 1, 1);
++		// the end's time is taken once the counting is over
++		D3D12_RESOURCE_BARRIER b = {};
++		b.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
++		b.UAV.pResource = m_out;
++		s.list->ResourceBarrier(1, &b);
++		s.list->EndQuery(m_times, D3D12_QUERY_TYPE_TIMESTAMP, i * 2 + 1);
++		s.list->ResolveQueryData(m_times, D3D12_QUERY_TYPE_TIMESTAMP, i * 2, 2, m_back, i * 2 * sizeof(uint64_t));
++		if (FAILED(s.list->Close()))
++			return false;
++		ID3D12CommandList* const list = s.list;
++		m_queue->ExecuteCommandLists(1, &list);
++		return SUCCEEDED(m_queue->Signal(m_fence, ++m_given));
++	}
++
++	// how long one took: the next ones count for about kMs
++	void Measure(uint32_t i)
++	{
++		const D3D12_RANGE range = {i * 2 * sizeof(uint64_t), (i * 2 + 2) * sizeof(uint64_t)};
++		void* map = nullptr;
++		if (!m_frequency || FAILED(m_back->Map(0, &range, &map)))
++			return;
++		const uint64_t* const t = static_cast<const uint64_t*>(map) + i * 2;
++		m_last_ms = t[1] > t[0] ? static_cast<double>(t[1] - t[0]) * 1000.0 / static_cast<double>(m_frequency) : 0.0;
++		const D3D12_RANGE none = {0, 0};
++		m_back->Unmap(0, &none);
++		const double by = m_last_ms > 0.01 ? std::clamp(kMs / m_last_ms, 0.25, 4.0) : 4.0;
++		m_count = static_cast<uint32_t>(std::clamp(m_slots[i].count * by, 1000.0, 40.0e6));
++	}
++
++	ID3D12Device* m_device = nullptr;
++	ID3D12CommandQueue* m_queue = nullptr;
++	ID3D12Fence* m_fence = nullptr;
++	ID3D12RootSignature* m_root = nullptr;
++	ID3D12PipelineState* m_pipeline = nullptr;
++	ID3D12QueryHeap* m_times = nullptr;
++	ID3D12Resource* m_out = nullptr;
++	ID3D12Resource* m_back = nullptr;
++	Slot m_slots[kSlots];
++	UINT64 m_frequency = 0;
++	uint64_t m_given = 0, m_read = 0;
++	uint32_t m_count = 20000, m_threads = 1;
++	double m_last_ms = 0.0;
++};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-index 908b077..195f4c7 100644
+index 908b077..8ecee6e 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.cpp
-@@ -2378,6 +2378,192 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
+@@ -9,6 +9,7 @@
+ #include "GS/Renderers/DX12/GSDevice12.h"
+ #include "GS/Renderers/DX12/D3D12Builders.h"
+ #include "GS/Renderers/DX12/D3D12ShaderCache.h"
++#include "GS/Renderers/HW/GSSceneLight.h"
+ #include "Host.h"
+ #include "ShaderCacheVersion.h"
+ #ifdef PCSX2_GS_LIBRARY // ps2-native-recomp: see DropCommandList and CopyRect
+@@ -27,6 +28,9 @@
+ #include "D3D12MemAlloc.h"
+ #include "imgui.h"
+ 
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
+ #include <sstream>
+ #include <limits>
+ 
+@@ -501,10 +505,36 @@ void GSDevice12::MoveToNextCommandList()
+ 		HRESULT hr = m_timestamp_query_buffer->Map(0, &read_range, &map);
+ 		if (SUCCEEDED(hr))
+ 		{
+-			u64 timestamps[2];
+-			std::memcpy(timestamps, static_cast<const u8*>(map) + offset, sizeof(timestamps));
++			u64 timestamps[NUM_TIMESTAMP_QUERIES_PER_CMDLIST];
++			std::memcpy(timestamps, static_cast<const u8*>(map) + offset, sizeof(u64) * std::max<size_t>(res.kinds.size() + 1, 2));
+ 			m_accumulated_gpu_time +=
+ 				static_cast<float>(static_cast<double>(timestamps[1] - timestamps[0]) / m_timestamp_frequency);
++			if (m_card_times)
++			{
++				const auto add = [](std::vector<std::pair<const char*, double>>& to, const char* kind, double ms) {
++					const auto at = std::find_if(to.begin(), to.end(), [&](const auto& one) { return std::strcmp(one.first, kind) == 0; });
++					if (at != to.end())
++						at->second += ms;
++					else
++						to.emplace_back(kind, ms);
++				};
++				std::vector<std::pair<const char*, double>> list;
++				// the start's kind runs to the first further timestamp, that one's to the next, the last one's to the end
++				for (size_t i = 0; i < res.kinds.size(); i++)
++				{
++					const u64 from = i ? timestamps[i + 1] : timestamps[0];
++					const u64 to = i + 1 < res.kinds.size() ? timestamps[i + 2] : timestamps[1];
++					const double ms = to > from ? static_cast<double>(to - from) / m_timestamp_frequency : 0.0;
++					add(list, res.kinds[i], ms);
++					add(m_card_ms, res.kinds[i], ms);
++				}
++				const double whole = static_cast<double>(timestamps[1] - timestamps[0]) / m_timestamp_frequency;
++				if (whole > m_card_dearest_ms)
++				{
++					m_card_dearest_ms = whole;
++					m_card_dearest = std::move(list);
++				}
++			}
+ 
+ 			const D3D12_RANGE write_range = {};
+ 			m_timestamp_query_buffer->Unmap(0, &write_range);
+@@ -516,6 +546,7 @@ void GSDevice12::MoveToNextCommandList()
+ 	}
+ 
+ 	res.has_timestamp_query = m_gpu_timing_enabled;
++	res.kinds.assign(1, m_card_kind);
+ 	if (m_gpu_timing_enabled)
+ 	{
+ 		res.command_lists[1].list4->EndQuery(m_timestamp_query_heap.get(), D3D12_QUERY_TYPE_TIMESTAMP,
+@@ -679,7 +710,7 @@ bool GSDevice12::ExecuteCommandList(WaitType wait_for_completion)
+ 		res.command_lists[1].list4->EndQuery(m_timestamp_query_heap.get(), D3D12_QUERY_TYPE_TIMESTAMP,
+ 			(m_current_command_list * NUM_TIMESTAMP_QUERIES_PER_CMDLIST) + 1);
+ 		res.command_lists[1].list4->ResolveQueryData(m_timestamp_query_heap.get(), D3D12_QUERY_TYPE_TIMESTAMP,
+-			m_current_command_list * NUM_TIMESTAMP_QUERIES_PER_CMDLIST, NUM_TIMESTAMP_QUERIES_PER_CMDLIST,
++			m_current_command_list * NUM_TIMESTAMP_QUERIES_PER_CMDLIST, static_cast<UINT>(res.kinds.size() + 1),
+ 			m_timestamp_query_buffer.get(), m_current_command_list * (sizeof(u64) * NUM_TIMESTAMP_QUERIES_PER_CMDLIST));
+ 	}
+ 
+@@ -946,6 +977,21 @@ bool GSDevice12::CreateTimestampQuery()
+ 	return true;
+ }
+ 
++// from here on the card's work is of this kind
++void GSDevice12::CardKind(const char* kind)
++{
++	if (!m_card_times || kind == m_card_kind)
++		return;
++	m_card_kind = kind;
++	CommandListResources& res = m_command_lists[m_current_command_list];
++	if (!res.has_timestamp_query || res.kinds.size() + 1 >= NUM_TIMESTAMP_QUERIES_PER_CMDLIST)
++		return;
++	EndRenderPass();
++	res.command_lists[1].list4->EndQuery(m_timestamp_query_heap.get(), D3D12_QUERY_TYPE_TIMESTAMP,
++		m_current_command_list * NUM_TIMESTAMP_QUERIES_PER_CMDLIST + static_cast<UINT>(res.kinds.size()) + 1);
++	res.kinds.push_back(kind);
++}
++
+ float GSDevice12::GetAndResetAccumulatedGPUTime()
+ {
+ 	const float time = m_accumulated_gpu_time;
+@@ -956,6 +1002,8 @@ float GSDevice12::GetAndResetAccumulatedGPUTime()
+ bool GSDevice12::SetGPUTimingEnabled(bool enabled)
+ {
+ 	m_gpu_timing_enabled = enabled;
++	const char* const times = std::getenv("PS2_CARD_TIMES");
++	m_card_times = times && *times && std::strcmp(times, "0") != 0;
+ 	return true;
+ }
+ 
+@@ -1528,10 +1576,27 @@ void GSDevice12::EndPresent()
+ 	const UINT sync_interval = static_cast<UINT>(m_vsync_mode == GSVSyncMode::FIFO);
+ 	const UINT flags = (m_vsync_mode == GSVSyncMode::Disabled && m_using_allow_tearing) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+ 	m_swap_chain->Present(sync_interval, flags);
++	KeepAwake();
+ 
+ 	InvalidateCachedState();
+ }
+ 
++// PS2_CARD_AWAKE=1 or more (switches.txt, also while playing): GSAwake12.h
++void GSDevice12::KeepAwake()
++{
++	const int threads = GSLiveSwitchNumber("PS2_CARD_AWAKE");
++	if (threads <= 0)
++		return;
++	if (!m_awake_tried)
++	{
++		m_awake_tried = true;
++		const ComPtr<ID3DBlob> shader(m_shader_cache.GetComputeShader(GSAwake12::kShader, nullptr, "main"));
++		if (shader && m_awake.Create(m_device.get(), shader->GetBufferPointer(), shader->GetBufferSize()))
++			std::fprintf(stderr, "[awake] a small task keeps the card's clock up between pictures\n");
++	}
++	m_awake.Tick(static_cast<uint32_t>(threads));
++}
++
+ #ifdef ENABLE_OGL_DEBUG
+ static UINT Palette(float phase, const std::array<float, 3>& a, const std::array<float, 3>& b,
+ 	const std::array<float, 3>& c, const std::array<float, 3>& d)
+@@ -2225,6 +2290,7 @@ void GSDevice12::DoMerge(GSTexture* sTex[3], GSVector4* sRect, GSTexture* dTex,
+ 	const GSRegPMODE& PMODE, const GSRegEXTBUF& EXTBUF, u32 c, const Filter filter)
+ {
+ 	GL_PUSH("DoMerge");
++	const CardWork work(this, "finish");
+ 
+ 	const GSVector4 full_r(0.0f, 0.0f, 1.0f, 1.0f);
+ 	const bool feedback_write_2 = PMODE.EN2 && sTex[2] != nullptr && EXTBUF.FBIN == 1;
+@@ -2378,6 +2444,215 @@ void GSDevice12::DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture*
  	static_cast<GSTexture12*>(dTex)->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
  }
  
@@ -4839,6 +5366,10 @@ index 908b077..195f4c7 100644
 +	ID3D12PipelineState* pipeline = m_scene_light_pipelines[static_cast<int>(pass)].get();
 +	if (!pipeline || !t0 || !target || target->GetFormat() != GSTexture::Format::Color)
 +		return;
++	static constexpr const char* kKinds[] = {"effects", "put together", "glow", "blur", "glow", "lamps", "water", "map shadows", "mirror map", "mirror map",
++		"light shafts", "steadying", "steadying", "effects", "water", "map shadows"};
++	static_assert(std::size(kKinds) == static_cast<size_t>(SceneLightPass::Count));
++	const CardWork work(this, kKinds[static_cast<int>(pass)]);
 +	const bool replaces = pass != SceneLightPass::Composite && pass != SceneLightPass::Bloom && pass != SceneLightPass::Lamps &&
 +	                      pass != SceneLightPass::ShadowMap && pass != SceneLightPass::ShadowFill && pass != SceneLightPass::ShadowMapMul &&
 +	                      pass != SceneLightPass::EnvUpdate && pass != SceneLightPass::EnvReflect;
@@ -4891,26 +5422,43 @@ index 908b077..195f4c7 100644
 +	return m_rays.Usable();
 +}
 +
-+bool GSDevice12::SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count)
++bool GSDevice12::SetRayScene(const float* place, u32 place_count, const float* world, u32 world_count, const float* player, u32 player_count)
 +{
 +	EndRenderPass();
-+	return m_rays.SetScene(GetCommandList().list4.get(), world, world_count, player, player_count, GetCurrentFenceValue(), GetCompletedFenceValue());
++	const CardWork work(this, "ray scene");
++	return m_rays.SetScene(GetCommandList().list4.get(), place, place_count, world, world_count, player, player_count, GetCurrentFenceValue(), GetCompletedFenceValue());
 +}
 +
-+void GSDevice12::DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32])
++void GSDevice12::DoRayShadow(GSTexture* depth, GSTexture* coarse, GSTexture* target, const float params[32])
 +{
 +	if (!depth || !target || target->GetFormat() != GSTexture::Format::Color)
 +		return;
++	const CardWork work(this, coarse ? "sun rays" : "sun rays, coarse");
 +	const GSVector4i dRect = target->GetRect();
 +	EndRenderPass();
 +	OMSetRenderTargets(target, nullptr, nullptr, dRect);
 +	SetUtilityRootSignature();
 +	SetUtilityTexture(depth, m_point_sampler_cpu);
++	D3D12DescriptorHandle table;
++	if (coarse)
++	{
++		GSTexture12* const second = static_cast<GSTexture12*>(coarse);
++		second->CommitClear();
++		second->TransitionToState(GSTexture12::ResourceState::PixelShaderResource);
++		second->SetUseFenceCounter(GetCurrentFenceValue());
++		const D3D12DescriptorHandle pair[2] = {static_cast<GSTexture12*>(depth)->GetSRVDescriptor(), second->GetSRVDescriptor()};
++		if (!GetTextureGroupDescriptors(&table, pair, 2))
++			coarse = nullptr;
++	}
++	float p[32];
++	std::memcpy(p, params, sizeof(p));
++	if (!coarse)
++		p[28] = 0.0f; // every pixel by its own rays
 +	BeginRenderPassForStretchRect(static_cast<GSTexture12*>(target), dRect, dRect, false);
 +	if (ApplyUtilityState())
 +	{
 +		// the target, viewport and scissor are set; the rest is the rays' own, and set anew by whoever draws next
-+		m_rays.Draw(GetCommandList().list4.get(), m_utility_texture_gpu, params, GetCurrentFenceValue());
++		m_rays.Draw(GetCommandList().list4.get(), coarse ? table : m_utility_texture_gpu, p, GetCurrentFenceValue());
 +		m_current_root_signature = RootSignature::Undefined;
 +		m_dirty_flags |= DIRTY_FLAG_PIPELINE | DIRTY_FLAG_PRIMITIVE_TOPOLOGY;
 +		g_perfmon.Put(GSPerfMon::TextureCopies, 1);
@@ -4922,6 +5470,7 @@ index 908b077..195f4c7 100644
 +{
 +	if (!depth || !picture || !target || target->GetFormat() != GSTexture::Format::Color)
 +		return;
++	const CardWork work(this, params[31] < -1.5f ? "mirror rays" : "lamp rays");
 +	const GSVector4i dRect = target->GetRect();
 +	EndRenderPass();
 +	OMSetRenderTargets(target, nullptr, nullptr, dRect);
@@ -4984,6 +5533,7 @@ index 908b077..195f4c7 100644
 +	if (!picture || !depth || !result || picture->GetFormat() != GSTexture::Format::Color || result->GetFormat() != GSTexture::Format::Color ||
 +		picture->GetSize() != depth->GetSize() || result->GetWidth() < picture->GetWidth() || result->GetHeight() < picture->GetHeight() || !HasTemporalAA())
 +		return false;
++	const CardWork work(this, "FSR");
 +	GSTexture12* const from = static_cast<GSTexture12*>(picture);
 +	GSTexture12* const ds = static_cast<GSTexture12*>(depth);
 +	GSTexture12* const to = static_cast<GSTexture12*>(result);
@@ -5023,7 +5573,7 @@ index 908b077..195f4c7 100644
  void GSDevice12::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4])
  {
  	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
-@@ -2585,7 +2771,7 @@ void GSDevice12::RenderImGui()
+@@ -2585,7 +2860,7 @@ void GSDevice12::RenderImGui()
  				m_utility_texture_cpu = handle;
  				m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -5032,7 +5582,7 @@ index 908b077..195f4c7 100644
  				{
  					Console.Warning("D3D12: Skipping ImGui draw because of no descriptors");
  					return;
-@@ -2805,6 +2991,12 @@ void GSDevice12::ClearSamplerCache()
+@@ -2805,6 +3080,12 @@ void GSDevice12::ClearSamplerCache()
  	m_dirty_flags |= DIRTY_FLAG_TFX_SAMPLERS;
  }
  
@@ -5045,7 +5595,7 @@ index 908b077..195f4c7 100644
  bool GSDevice12::GetTextureGroupDescriptors(
  	D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count)
  {
-@@ -2923,7 +3115,9 @@ bool GSDevice12::CreateRootSignatures()
+@@ -2923,7 +3204,9 @@ bool GSDevice12::CreateRootSignatures()
  	//////////////////////////////////////////////////////////////////////////
  	rsb.SetInputAssemblerFlag();
  	rsb.Add32BitConstants(0, CONVERT_PUSH_CONSTANTS_SIZE / sizeof(u32), D3D12_SHADER_VISIBILITY_ALL);
@@ -5056,7 +5606,7 @@ index 908b077..195f4c7 100644
  	rsb.AddDescriptorTable(D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 0, NUM_UTILITY_SAMPLERS, D3D12_SHADER_VISIBILITY_PIXEL);
  	if (!(m_utility_root_signature = rsb.Create()))
  		return false;
-@@ -3268,6 +3462,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
+@@ -3268,6 +3551,42 @@ bool GSDevice12::CompilePostProcessingPipelines()
  		D3D12::SetObjectName(m_shadeboost_pipeline.get(), "Shadeboost pipeline");
  	}
  
@@ -5099,18 +5649,20 @@ index 908b077..195f4c7 100644
  	return true;
  }
  
-@@ -3279,6 +3509,10 @@ void GSDevice12::DestroyResources()
+@@ -3279,6 +3598,12 @@ void GSDevice12::DestroyResources()
  		DestroyPendingResources(res);
  #endif
  
 +	m_rays.Destroy();
++	m_awake.Destroy();
++	m_awake_tried = false;
 +	m_rays_asked = false;
 +	m_fsr.Destroy();
 +	m_fsr_asked = false;
  	m_convert_vs.reset();
  
  	m_cas_sharpen_pipeline.reset();
-@@ -3297,6 +3531,8 @@ void GSDevice12::DestroyResources()
+@@ -3297,6 +3622,8 @@ void GSDevice12::DestroyResources()
  	m_primid_image_setup_pipelines = {};
  	m_fxaa_pipeline.reset();
  	m_shadeboost_pipeline.reset();
@@ -5119,7 +5671,7 @@ index 908b077..195f4c7 100644
  	m_imgui_pipeline.reset();
  
  	for (const auto& it : m_samplers)
-@@ -3876,7 +4112,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
+@@ -3876,7 +4203,7 @@ void GSDevice12::SetUtilityTexture(GSTexture* dtex, const D3D12DescriptorHandle&
  		m_utility_texture_cpu = handle;
  		m_dirty_flags |= DIRTY_FLAG_TEXTURES_DESCRIPTOR_TABLE;
  
@@ -5128,7 +5680,7 @@ index 908b077..195f4c7 100644
  		{
  			ExecuteCommandListAndRestartRenderPass(false, "Ran out of utility texture descriptors");
  			SetUtilityTexture(dtex, sampler);
-@@ -3981,7 +4217,7 @@ void GSDevice12::RenderTextureMipmap(
+@@ -3981,7 +4308,7 @@ void GSDevice12::RenderTextureMipmap(
  	m_device.get()->CreateShaderResourceView(texture->GetResource(), &srv_desc, srv_handle);
  
  	// We need to set the descriptors up manually, because we're not going through GSTexture.
@@ -5138,19 +5690,66 @@ index 908b077..195f4c7 100644
  	if (m_utility_sampler_cpu != m_linear_sampler_cpu)
  	{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
-index fb37e62..9dc1644 100644
+index fb37e62..0aa808c 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSDevice12.h
-@@ -8,6 +8,8 @@
+@@ -8,12 +8,17 @@
  #include "GS/Renderers/DX12/GSTexture12.h"
  #include "GS/Renderers/DX12/D3D12ShaderCache.h"
  #include "GS/Renderers/DX12/D3D12StreamBuffer.h"
++#include "GS/Renderers/DX12/GSAwake12.h"
 +#include "GS/Renderers/DX12/GSRays12.h"
 +#include "GS/Renderers/DX12/GSFsr12.h"
  
  #include "common/HashCombine.h"
  
-@@ -351,7 +353,7 @@ public:
+ #include <array>
+ #include <dxgi1_5.h>
+ #include <unordered_map>
++#include <utility>
++#include <vector>
+ 
+ namespace D3D12MA
+ {
+@@ -47,7 +52,8 @@ public:
+ 		SAMPLER_GROUP_SIZE = 2,
+ 
+ 		/// Start/End timestamp queries.
+-		NUM_TIMESTAMP_QUERIES_PER_CMDLIST = 2,
++		/// and, after these two, one wherever the work turns to another kind (PS2_CARD_TIMES)
++		NUM_TIMESTAMP_QUERIES_PER_CMDLIST = 128,
+ 	};
+ 
+ 	union D3D12_RESOURCE_DESCU
+@@ -210,6 +216,7 @@ private:
+ 		u64 ready_fence_value = 0;
+ 		bool init_command_list_used = false;
+ 		bool has_timestamp_query = false;
++		std::vector<const char*> kinds; // of the work from its start, then from each further timestamp
+ 		QueryState pipeline_statistics_query = QueryState::None;
+ 	};
+ 
+@@ -245,6 +252,19 @@ private:
+ 	ComPtr<D3D12MA::Allocation> m_timestamp_query_allocation;
+ 	double m_timestamp_frequency = 0.0;
+ 	float m_accumulated_gpu_time = 0.0f;
++	bool m_card_times = false; // PS2_CARD_TIMES
++	const char* m_card_kind = "game";
++	std::vector<std::pair<const char*, double>> m_card_ms, m_card_dearest;
++	double m_card_dearest_ms = 0.0;
++	void CardKind(const char* kind);
++	// the kind of work within a scope, then what it was before
++	struct CardWork
++	{
++		GSDevice12* device;
++		const char* before;
++		CardWork(GSDevice12* d, const char* kind) : device(d), before(d->m_card_kind) { d->CardKind(kind); }
++		~CardWork() { device->CardKind(before); }
++	};
+ 	bool m_gpu_timing_enabled = false;
+ 	bool m_programmable_sample_positions = false;
+ 
+@@ -351,7 +371,7 @@ public:
  		NUM_TFX_SAMPLERS = 1,
  		NUM_UTILITY_TEXTURES = 1,
  		NUM_UTILITY_SAMPLERS = 1,
@@ -5159,11 +5758,14 @@ index fb37e62..9dc1644 100644
  
  		VERTEX_BUFFER_SIZE = 32 * 1024 * 1024,
  		INDEX_BUFFER_SIZE = 16 * 1024 * 1024,
-@@ -416,6 +418,11 @@ private:
+@@ -416,6 +436,14 @@ private:
  	std::array<std::array<ComPtr<ID3D12PipelineState>, 4>, 2> m_primid_image_setup_pipelines{}; // [depth][datm]
  	ComPtr<ID3D12PipelineState> m_fxaa_pipeline;
  	ComPtr<ID3D12PipelineState> m_shadeboost_pipeline;
 +	std::array<ComPtr<ID3D12PipelineState>, static_cast<int>(SceneLightPass::Count)> m_scene_light_pipelines; // ps2-native-recomp: DoSceneLighting
++	GSAwake12 m_awake;
++	bool m_awake_tried = false;
++	void KeepAwake();
 +	GSRays12 m_rays; // ps2-native-recomp: PS2_RAY_SHADOWS
 +	bool m_rays_asked = false;
 +	GSFsr12 m_fsr; // ps2-native-recomp: PS2_FSR
@@ -5171,21 +5773,21 @@ index fb37e62..9dc1644 100644
  	ComPtr<ID3D12PipelineState> m_imgui_pipeline;
  
  	ID3D12PipelineState* GetConvertPipeline(ShaderConvertSelector shader) const
-@@ -461,6 +468,13 @@ private:
+@@ -461,6 +489,13 @@ private:
  	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
  		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
  	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
 +	void DoSceneLighting(SceneLightPass pass, GSTexture* t0, GSTexture* t1, GSTexture* target, const float params[32]) final;
 +	bool HasRays() final;
-+	bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) final;
-+	void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) final;
++	bool SetRayScene(const float* place, u32 place_count, const float* world, u32 world_count, const float* player, u32 player_count) final;
++	void DoRayShadow(GSTexture* depth, GSTexture* coarse, GSTexture* target, const float params[32]) final;
 +	void DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]) final;
 +	bool HasTemporalAA() override;
 +	bool DoTemporalAA(GSTexture* picture, GSTexture* depth, GSTexture* result, const float params[64], bool reset, float ms) override;
  	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
  
  	bool DoCAS(
-@@ -470,6 +484,8 @@ private:
+@@ -470,6 +505,8 @@ private:
  	void ClearSamplerCache() final;
  	bool GetTextureGroupDescriptors(
  		D3D12DescriptorHandle* gpu_handle, const D3D12DescriptorHandle* cpu_handles, u32 count);
@@ -5194,6 +5796,19 @@ index fb37e62..9dc1644 100644
  
  	const ID3DBlob* GetTFXVertexShader(GSHWDrawConfig::VSSelector sel);
  	const ID3DBlob* GetTFXPixelShader(const GSHWDrawConfig::PSSelector& sel);
+@@ -529,6 +566,12 @@ public:
+ 
+ 	bool SetGPUTimingEnabled(bool enabled) override;
+ 	float GetAndResetAccumulatedGPUTime() override;
++	std::vector<std::pair<const char*, double>> TakeCardTimes(std::vector<std::pair<const char*, double>>& dearest) override
++	{
++		dearest = std::exchange(m_card_dearest, {});
++		m_card_dearest_ms = 0.0;
++		return std::exchange(m_card_ms, {});
++	}
+ 
+ 	bool SetGPUPipelineStatisticsEnabled(bool enabled) override;
+ 	GPUPipelineStatistics GetAndResetAccumulatedGPUPipelineStatistics() override;
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSFsr12.h
 new file mode 100644
 index 0000000..9e1cbe7
@@ -6042,10 +6657,10 @@ index 0000000..2eabd6f
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
 new file mode 100644
-index 0000000..6f9f0d7
+index 0000000..20dcb31
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12.h
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,325 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -6141,12 +6756,21 @@ index 0000000..6f9f0d7
 +
 +	bool Usable() const { return m_pipeline != nullptr; }
 +
-+	// The world's triangles (nine floats each; null: as they were) and the player's sub's, made ready on the list, outside a render pass.
++	// The place's triangles, which stand still (nine floats each; null: as they were; none: there is no place), what else there is (the
++	// same way) and the player's sub's, made ready on the list, outside a render pass.
 +	// now: the fence value the list will signal; done: the last one the card has reached
-+	bool SetScene(ID3D12GraphicsCommandList4* list, const float* world, uint32_t world_count, const float* player, uint32_t player_count, uint64_t now, uint64_t done)
++	bool SetScene(ID3D12GraphicsCommandList4* list, const float* place, uint32_t place_count, const float* world, uint32_t world_count, const float* player, uint32_t player_count, uint64_t now, uint64_t done)
 +	{
 +		if (!Usable())
 +			return false;
++		// the place is most of it and is made once, with care, so that rays find their way through it quickly
++		if (place)
++		{
++			Set* const set = place_count ? FreeSet(m_place, done) : nullptr;
++			m_place_now = set && BuildTriangles(list, *set, place, place_count, now, true) ? set : nullptr;
++		}
++		if (world && !world_count)
++			m_world_now = nullptr;
 +		if (world && world_count)
 +			if (Set* const set = FreeSet(m_world, done); set && BuildTriangles(list, *set, world, world_count, now))
 +				m_world_now = set;
@@ -6155,25 +6779,25 @@ index 0000000..6f9f0d7
 +			if (mine = FreeSet(m_player, done); mine && !BuildTriangles(list, *mine, player, player_count, now))
 +				mine = nullptr;
 +		m_scene_now = nullptr;
-+		if (!m_world_now && !mine)
++		if (!m_place_now && !m_world_now && !mine)
 +			return false;
 +		Set* const scene = FreeSet(m_scene, done);
-+		if (!scene || !Reserve(scene->input, 2 * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), Kind::Input))
++		if (!scene || !Reserve(scene->input, 3 * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), Kind::Input))
 +			return false;
-+		// both sets' own writes before the scene over them reads them
++		// the sets' own writes before the scene over them reads them
 +		Barrier(list);
-+		D3D12_RAYTRACING_INSTANCE_DESC one[2] = {};
++		D3D12_RAYTRACING_INSTANCE_DESC one[3] = {};
 +		UINT count = 0;
-+		for (UINT i = 0; i < 2; i++)
++		for (UINT i = 0; i < 3; i++)
 +		{
-+			Set* const set = i ? mine : m_world_now;
++			Set* const set = i == 2 ? m_place_now : (i ? mine : m_world_now);
 +			if (!set)
 +				continue;
 +			set->used = now;
 +			D3D12_RAYTRACING_INSTANCE_DESC& to = one[count++];
 +			to.Transform[0][0] = to.Transform[1][1] = to.Transform[2][2] = 1.0f;
 +			to.InstanceID = i;
-+			to.InstanceMask = i ? 0x02 : 0x01; // the lamps' rays pass the sub by
++			to.InstanceMask = i == 1 ? 0x02 : 0x01; // the lamps' rays pass the sub by
 +			to.Flags = D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE;
 +			to.AccelerationStructure = set->built.at;
 +		}
@@ -6197,6 +6821,8 @@ index 0000000..6f9f0d7
 +		if (!m_scene_now)
 +			return false;
 +		m_scene_now->used = now;
++		if (m_place_now)
++			m_place_now->used = now;
 +		if (m_world_now)
 +			m_world_now->used = now;
 +		list->SetGraphicsRootSignature(m_root);
@@ -6212,10 +6838,11 @@ index 0000000..6f9f0d7
 +	// The card must be done with all of it
 +	void Destroy()
 +	{
++		m_place.clear();
 +		m_world.clear();
 +		m_player.clear();
 +		m_scene.clear();
-+		m_world_now = m_scene_now = nullptr;
++		m_place_now = m_world_now = m_scene_now = nullptr;
 +		Free(m_pipeline);
 +		Free(m_light);
 +		Free(m_root);
@@ -6271,7 +6898,7 @@ index 0000000..6f9f0d7
 +	Set* FreeSet(Sets& sets, uint64_t done)
 +	{
 +		for (const std::unique_ptr<Set>& set : sets)
-+			if (set->used <= done && set.get() != m_world_now)
++			if (set->used <= done && set.get() != m_world_now && set.get() != m_place_now)
 +				return set.get();
 +		if (sets.size() >= 64)
 +			return nullptr;
@@ -6314,9 +6941,9 @@ index 0000000..6f9f0d7
 +		list->ResourceBarrier(1, &b);
 +	}
 +
-+	bool Build(ID3D12GraphicsCommandList4* list, Set& set, D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs, uint64_t now)
++	bool Build(ID3D12GraphicsCommandList4* list, Set& set, D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs, uint64_t now, bool lasting = false)
 +	{
-+		inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
++		inputs.Flags = lasting ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD;
 +		D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO need = {};
 +		m_device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &need);
 +		if (!need.ResultDataMaxSizeInBytes || !Reserve(set.built, need.ResultDataMaxSizeInBytes, Kind::Built) || !Reserve(set.scratch, need.ScratchDataSizeInBytes, Kind::Scratch))
@@ -6330,7 +6957,7 @@ index 0000000..6f9f0d7
 +		return true;
 +	}
 +
-+	bool BuildTriangles(ID3D12GraphicsCommandList4* list, Set& set, const float* corners, uint32_t count, uint64_t now)
++	bool BuildTriangles(ID3D12GraphicsCommandList4* list, Set& set, const float* corners, uint32_t count, uint64_t now, bool lasting = false)
 +	{
 +		const UINT64 bytes = static_cast<UINT64>(count) * 9 * sizeof(float);
 +		if (!Reserve(set.input, bytes, Kind::Input))
@@ -6347,23 +6974,24 @@ index 0000000..6f9f0d7
 +		inputs.NumDescs = 1;
 +		inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
 +		inputs.pGeometryDescs = &g;
-+		return Build(list, set, inputs, now);
++		return Build(list, set, inputs, now, lasting);
 +	}
 +
 +	ID3D12Device5* m_device = nullptr;
 +	ID3D12RootSignature* m_root = nullptr;
 +	ID3D12PipelineState* m_pipeline = nullptr;
 +	ID3D12PipelineState* m_light = nullptr;
-+	Sets m_world, m_player, m_scene;
++	Sets m_place, m_world, m_player, m_scene;
++	Set* m_place_now = nullptr;
 +	Set* m_world_now = nullptr;
 +	Set* m_scene_now = nullptr;
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h
 new file mode 100644
-index 0000000..31c940b
+index 0000000..588f2ab
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/DX12/GSRays12Shaders.h
-@@ -0,0 +1,833 @@
+@@ -0,0 +1,879 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +// Made by scripts/rayshadow_dxil.sh from bin/resources/shaders/dx11/rayshadow.hlsl; not to be edited.
@@ -6467,78 +7095,159 @@ index 0000000..31c940b
 +	32,8,6,72,24,124,96,192,97,5,2,0,0,0,0,0,
 +};
 +static constexpr unsigned char s_rayshadow_ps[] = {
-+	68,88,66,67,210,192,36,168,4,80,131,74,214,52,217,151,43,228,63,113,1,0,0,0,248,34,0,0,7,0,0,0,
-+	60,0,0,0,76,0,0,0,180,0,0,0,240,0,0,0,244,1,0,0,92,11,0,0,120,11,0,0,83,70,73,48,
++	68,88,66,67,24,142,185,150,181,215,115,107,252,18,85,100,67,74,116,26,1,0,0,0,184,40,0,0,7,0,0,0,
++	60,0,0,0,76,0,0,0,180,0,0,0,240,0,0,0,12,2,0,0,128,12,0,0,156,12,0,0,83,70,73,48,
 +	8,0,0,0,0,0,16,0,0,0,0,0,73,83,71,49,96,0,0,0,2,0,0,0,8,0,0,0,0,0,0,0,
-+	72,0,0,0,0,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,0,0,0,0,0,0,0,0,
++	72,0,0,0,0,0,0,0,1,0,0,0,3,0,0,0,0,0,0,0,15,3,0,0,0,0,0,0,0,0,0,0,
 +	84,0,0,0,0,0,0,0,0,0,0,0,3,0,0,0,1,0,0,0,3,3,0,0,0,0,0,0,83,86,95,80,
 +	111,115,105,116,105,111,110,0,84,69,88,67,79,79,82,68,0,0,0,0,79,83,71,49,52,0,0,0,1,0,0,0,
 +	8,0,0,0,0,0,0,0,40,0,0,0,0,0,0,0,64,0,0,0,3,0,0,0,0,0,0,0,15,0,0,0,
-+	0,0,0,0,83,86,95,84,97,114,103,101,116,0,0,0,80,83,86,48,252,0,0,0,52,0,0,0,0,0,0,0,
++	0,0,0,0,83,86,95,84,97,114,103,101,116,0,0,0,80,83,86,48,20,1,0,0,52,0,0,0,0,0,0,0,
 +	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,0,0,0,0,2,1,0,2,1,0,0,0,
-+	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,3,0,0,0,24,0,0,0,2,0,0,0,0,0,0,0,
++	0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,0,4,0,0,0,24,0,0,0,2,0,0,0,0,0,0,0,
 +	0,0,0,0,0,0,0,0,13,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-+	2,0,0,0,0,0,0,0,4,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,
-+	20,0,0,0,0,84,69,88,67,79,79,82,68,0,112,115,95,109,97,105,110,0,0,0,1,0,0,0,0,0,0,0,
-+	16,0,0,0,0,0,0,0,0,0,0,0,1,0,68,3,3,4,0,0,1,0,0,0,0,0,0,0,1,1,66,0,
-+	3,2,0,0,0,0,0,0,0,0,0,0,1,0,68,16,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
-+	0,0,0,0,8,0,0,0,8,0,0,0,0,0,0,0,0,0,0,0,83,84,65,84,96,9,0,0,101,0,0,0,
-+	88,2,0,0,68,88,73,76,5,1,0,0,16,0,0,0,72,9,0,0,66,67,192,222,33,12,0,0,79,2,0,0,
-+	11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,
-+	30,4,139,98,128,24,69,2,66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,72,144,20,32,67,70,136,165,
-+	0,25,50,66,228,72,14,144,17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,81,24,0,0,8,0,0,0,
-+	27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,
-+	73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,87,0,0,0,50,34,136,9,
-+	32,100,133,4,19,35,164,132,4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,16,192,193,8,64,9,0,10,
-+	102,0,230,8,192,96,142,0,41,198,64,16,68,65,144,81,12,128,32,136,98,32,164,16,4,65,16,164,20,100,32,134,
-+	97,24,134,129,152,50,12,196,64,78,33,6,98,24,8,186,105,184,252,9,123,8,201,95,9,105,37,38,191,184,109,84,
-+	12,195,48,16,84,220,51,92,254,132,61,132,228,135,64,51,44,4,10,166,162,72,4,69,16,4,65,16,4,85,71,13,
-+	151,63,97,15,33,249,220,70,21,43,49,249,197,109,35,98,24,134,161,16,23,65,17,132,149,129,32,8,210,138,3,16,
-+	4,69,16,195,48,12,195,48,12,196,149,97,32,8,242,230,8,130,50,128,4,65,97,49,40,162,32,8,144,198,129,128,
-+	153,194,96,28,216,33,28,230,97,30,220,128,22,202,1,31,232,161,30,228,161,28,228,128,20,248,192,28,216,225,29,194,
-+	129,30,252,64,15,244,160,29,210,1,30,230,225,23,232,33,31,224,161,28,80,64,204,100,141,3,59,132,195,60,204,131,
-+	27,208,66,57,224,3,61,212,131,60,148,131,28,144,2,31,152,3,59,188,67,56,208,131,31,32,97,48,233,60,51,144,
-+	166,136,18,38,127,5,176,41,2,4,164,49,52,65,32,22,34,2,38,196,105,216,41,162,132,137,138,8,20,16,148,14,
-+	35,16,195,13,66,64,35,100,93,215,117,93,215,149,216,68,32,230,8,64,1,0,0,0,19,20,114,192,135,116,96,135,
-+	54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,
-+	144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,
-+	114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,
-+	7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,
-+	64,7,67,158,0,8,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,0,0,0,0,12,121,16,32,
-+	0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,97,128,0,8,0,0,0,0,
-+	0,0,0,96,200,227,0,1,16,0,0,0,0,0,0,0,192,144,7,2,2,32,0,0,0,0,0,0,0,128,33,79,
-+	5,4,192,0,0,0,0,0,0,0,0,67,30,12,8,128,1,0,0,0,0,0,0,0,134,60,26,16,0,2,0,0,
-+	0,0,0,0,0,12,121,56,32,0,4,0,0,0,0,0,0,0,24,242,120,64,0,12,0,0,0,0,0,0,0,48,
-+	228,209,128,0,24,0,0,0,0,0,0,0,96,200,19,6,64,0,8,0,0,0,0,0,0,0,48,228,25,3,32,0,
-+	6,0,0,0,0,0,0,0,200,2,1,0,26,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,198,4,67,34,
-+	74,160,20,70,0,138,161,8,74,162,64,10,161,0,5,202,160,28,74,163,128,10,172,0,3,10,52,160,128,3,10,60,
-+	160,60,202,167,84,9,74,53,161,164,168,40,137,50,40,132,17,128,34,40,16,2,107,128,222,2,4,4,4,33,117,6,
-+	128,216,25,0,106,103,0,200,29,11,49,8,0,0,0,4,33,116,6,0,0,0,0,0,121,24,0,0,198,0,0,0,
-+	26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,
-+	1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,226,153,32,16,208,6,97,32,38,8,68,180,65,48,12,
-+	10,112,115,19,4,66,218,48,32,9,49,65,64,3,57,96,49,23,214,6,7,51,65,32,166,9,2,65,109,16,12,103,
-+	67,98,44,140,97,12,141,241,76,16,212,192,13,88,204,141,149,185,149,77,16,136,106,130,64,88,27,4,131,218,144,12,
-+	145,52,24,195,100,84,27,4,200,154,32,180,1,28,112,24,19,131,153,32,16,215,6,196,192,50,195,24,52,96,67,176,
-+	109,32,46,128,3,38,8,108,240,6,20,224,96,38,8,4,54,65,32,178,9,2,24,176,193,4,129,208,54,40,201,7,
-+	6,70,24,56,142,24,140,1,69,1,46,102,131,146,148,1,24,76,97,224,56,98,48,6,20,5,56,153,9,2,177,109,
-+	80,146,51,0,3,52,8,3,199,17,131,49,160,40,192,205,76,16,8,110,131,146,168,1,24,172,65,24,56,142,24,140,
-+	1,69,1,142,102,130,64,116,27,148,164,13,192,192,13,194,192,113,196,96,12,40,10,112,53,19,4,194,219,160,36,112,
-+	0,6,113,16,6,142,35,6,99,64,81,128,179,153,32,16,223,6,37,153,3,48,160,131,48,112,28,49,24,3,138,2,
-+	220,205,4,129,0,131,13,72,98,7,96,112,7,97,224,140,1,181,33,209,200,192,12,210,128,13,222,64,14,234,0,15,
-+	54,12,134,151,7,19,4,1,216,0,108,24,12,62,224,131,13,65,31,108,24,134,61,240,131,9,130,27,196,193,134,0,
-+	20,120,192,205,125,181,133,165,185,113,153,178,250,130,122,155,75,163,75,123,115,155,32,20,102,48,65,40,206,96,67,96,
-+	76,16,10,52,152,32,20,105,176,97,49,70,129,20,74,193,20,78,97,56,5,3,21,0,34,84,69,88,67,79,79,82,
-+	68,19,132,66,13,54,8,96,0,6,27,150,65,21,72,1,21,76,97,21,134,85,24,80,129,21,54,8,169,208,10,76,
-+	166,172,190,168,194,228,206,202,232,38,8,197,26,76,16,136,48,216,32,128,65,44,108,88,140,87,32,5,88,48,5,84,
-+	24,78,193,64,5,89,216,16,204,194,134,193,21,104,1,152,32,188,65,27,108,16,12,91,216,80,236,129,40,212,66,119,
-+	11,68,196,228,194,220,198,208,202,230,38,8,132,24,208,48,99,123,11,163,155,155,32,16,99,192,34,205,109,142,110,110,
-+	130,64,144,1,137,52,55,186,185,9,2,81,6,52,230,210,206,190,216,200,104,204,165,157,125,205,209,17,161,43,195,251,
-+	98,123,11,35,99,81,151,230,70,55,183,1,202,5,93,216,5,94,232,5,95,248,5,112,8,135,70,28,168,113,32,200,
-+	97,170,194,198,102,215,230,146,70,86,230,70,55,37,8,170,144,225,185,216,149,201,205,165,189,185,77,9,136,38,100,120,
-+	46,118,97,108,118,101,114,83,2,163,14,25,158,203,28,90,24,89,153,92,211,27,89,25,219,148,32,41,67,134,231,34,
-+	87,54,247,86,39,55,86,54,55,37,224,42,145,225,185,208,229,193,149,5,185,185,189,209,133,209,165,189,185,205,77,17,
-+	242,192,15,234,144,225,185,216,165,149,221,37,145,77,209,133,209,149,77,9,64,161,14,25,158,75,153,27,157,92,30,212,
-+	91,154,27,221,220,148,224,22,186,144,225,185,140,189,213,185,209,149,201,205,77,9,200,1,121,24,0,0,81,0,0,0,
++	2,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,2,0,0,0,0,0,0,0,
++	4,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,20,0,0,0,0,84,69,88,
++	67,79,79,82,68,0,112,115,95,109,97,105,110,0,0,0,1,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,
++	0,0,0,0,1,0,68,3,3,4,0,0,1,0,0,0,0,0,0,0,1,1,66,0,3,2,0,0,0,0,0,0,
++	0,0,0,0,1,0,68,16,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,8,0,0,0,
++	8,0,0,0,0,0,0,0,0,0,0,0,83,84,65,84,108,10,0,0,101,0,0,0,155,2,0,0,68,88,73,76,
++	5,1,0,0,16,0,0,0,84,10,0,0,66,67,192,222,33,12,0,0,146,2,0,0,11,130,32,0,2,0,0,0,
++	19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,37,5,8,25,30,4,139,98,128,24,69,2,
++	66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,72,144,20,32,67,70,136,165,0,25,50,66,228,72,14,144,
++	17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,81,24,0,0,8,0,0,0,27,140,224,255,255,255,255,7,
++	64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,0,9,168,0,73,24,0,0,3,0,0,0,
++	19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,120,0,0,0,50,34,136,9,32,100,133,4,19,35,164,132,
++	4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,16,212,193,28,1,24,36,4,64,193,8,64,9,6,34,102,
++	0,230,8,144,98,24,0,0,28,0,33,197,24,0,0,56,12,82,110,26,46,127,194,30,66,242,87,66,90,137,201,47,
++	110,27,21,134,97,24,0,29,247,12,151,63,97,15,33,249,33,208,12,11,129,130,166,40,12,224,0,0,0,0,0,64,
++	79,33,0,0,0,40,42,136,1,24,134,97,24,6,77,101,48,0,131,170,66,24,128,97,208,117,212,112,249,19,246,16,
++	146,207,109,84,177,18,147,95,220,54,34,12,195,48,10,145,1,14,64,90,25,0,0,32,174,56,3,0,56,0,96,24,
++	134,97,24,134,65,94,25,12,0,32,112,142,32,40,131,8,0,52,22,195,1,14,0,16,169,28,8,152,41,12,198,129,
++	29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,30,202,65,14,72,129,15,204,129,29,222,33,28,232,193,15,244,
++	64,15,218,33,29,224,97,30,126,129,30,242,1,30,202,1,5,192,76,214,56,176,67,56,204,195,60,184,1,45,148,3,
++	62,208,67,61,200,67,57,200,1,41,240,129,57,176,195,59,132,3,61,248,1,18,12,148,210,97,4,194,152,169,13,198,
++	129,29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,30,202,65,14,72,129,15,236,161,28,198,129,30,222,65,30,
++	248,192,28,216,225,29,194,129,30,216,0,12,232,192,15,192,192,15,244,64,15,218,33,29,224,97,30,126,129,30,242,1,
++	30,202,1,5,192,76,98,48,14,236,16,14,243,48,15,110,64,11,229,128,15,244,80,15,242,80,14,114,64,10,124,96,
++	15,229,48,14,244,240,14,242,192,7,230,192,14,239,16,14,244,192,6,96,64,7,126,0,6,126,128,132,149,165,246,204,
++	64,154,34,74,152,252,21,192,166,8,16,144,198,208,4,129,88,136,8,152,16,167,97,167,136,18,38,42,34,80,0,208,
++	123,131,16,208,8,89,215,117,93,215,117,165,56,17,128,57,2,80,0,0,19,20,114,192,135,116,96,135,54,104,135,121,
++	104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,
++	7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,
++	32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,
++	114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,58,15,
++	36,144,33,35,69,68,128,29,76,48,224,193,48,0,0,16,0,0,48,228,33,128,0,0,0,0,0,0,0,0,0,96,
++	200,131,0,1,16,0,0,0,0,0,0,0,192,144,71,1,2,64,0,0,0,0,0,0,0,128,33,207,3,4,192,0,
++	0,0,0,0,0,0,0,67,158,8,8,128,0,0,0,0,0,0,0,0,134,60,19,16,0,1,0,0,0,0,0,0,
++	0,12,121,42,32,0,2,0,0,0,0,0,0,0,24,242,92,64,0,4,0,0,0,0,0,0,0,48,228,209,128,0,
++	24,0,0,0,0,0,0,0,96,200,195,1,1,32,0,0,0,0,0,0,0,192,144,199,3,2,64,0,0,0,0,0,
++	0,0,128,33,15,24,0,1,48,0,0,0,0,0,0,0,192,144,135,3,2,96,0,0,0,0,0,0,0,128,33,207,
++	24,0,1,32,0,0,0,0,0,0,0,192,144,167,12,128,0,24,0,0,0,0,0,0,0,32,11,4,31,0,0,0,
++	50,30,152,24,25,17,76,144,140,9,38,71,198,4,67,2,74,160,20,70,0,138,161,8,74,162,64,10,161,0,5,202,
++	160,28,74,163,128,10,172,0,3,10,52,160,128,3,10,60,160,60,138,169,28,11,202,117,161,20,3,202,162,92,136,46,
++	64,64,64,16,58,74,162,12,10,97,4,160,8,10,132,196,26,32,117,6,128,220,25,0,130,103,0,40,158,1,32,121,
++	6,128,230,177,16,131,0,0,0,64,16,10,198,130,0,68,80,24,194,49,134,37,72,158,163,41,0,0,121,24,0,0,
++	208,0,0,0,26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,
++	161,201,169,129,1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,0,154,32,0,209,6,97,32,38,8,128,
++	180,65,48,12,10,112,115,19,4,96,218,48,32,9,49,65,80,131,56,96,49,23,214,6,7,51,65,0,168,9,2,80,
++	109,16,12,103,67,98,44,140,97,12,141,241,76,16,220,64,14,88,204,133,181,193,197,108,72,134,72,50,134,161,49,158,
++	9,2,28,204,1,139,185,177,50,183,178,9,2,96,77,16,128,107,131,96,92,27,146,134,170,6,99,176,12,108,195,0,
++	77,217,4,65,14,234,128,195,152,24,204,4,1,192,54,32,198,198,25,198,208,1,27,2,111,3,161,1,31,48,65,136,
++	3,58,160,0,7,51,65,0,178,9,2,160,77,16,196,0,14,38,8,192,182,65,73,196,96,12,12,50,112,156,50,48,
++	131,139,2,92,204,6,37,65,131,49,176,200,192,113,202,192,12,46,10,112,50,19,4,128,219,160,36,106,48,6,107,64,
++	6,142,83,6,102,112,81,128,155,153,32,0,221,6,37,105,131,49,112,3,50,112,156,50,48,131,139,2,28,205,4,1,
++	240,54,40,9,28,140,65,28,144,129,227,148,129,25,92,20,224,106,38,8,192,183,65,73,230,96,12,232,128,12,28,167,
++	12,204,224,162,0,103,51,65,0,192,96,131,146,216,193,24,220,1,25,56,78,25,152,193,69,1,238,102,130,0,132,193,
++	6,37,201,131,49,208,3,50,112,156,50,48,131,107,67,210,157,65,26,176,193,27,200,65,29,224,193,30,108,24,140,48,
++	224,131,9,66,17,108,0,54,12,198,31,252,193,134,0,20,54,12,131,31,132,194,4,97,14,236,96,67,48,10,60,224,
++	230,190,218,194,210,220,184,76,89,125,65,189,205,165,209,165,189,185,77,16,14,53,152,32,28,107,176,33,48,38,8,7,
++	27,76,16,142,54,216,32,140,193,24,108,88,12,83,56,5,84,72,5,85,24,84,193,88,5,86,32,66,85,132,53,244,
++	244,36,69,52,65,56,220,96,195,50,184,194,41,172,66,42,188,194,240,10,195,42,176,194,6,161,21,96,129,201,148,213,
++	23,85,152,220,89,25,221,4,225,120,131,9,2,32,6,27,132,49,160,133,13,139,33,11,167,48,11,169,176,10,131,42,
++	24,171,80,11,27,2,91,216,48,196,194,45,0,19,4,58,72,131,13,130,145,11,27,10,63,40,5,92,0,3,93,32,
++	34,38,23,230,54,134,86,54,55,65,0,198,128,134,25,219,91,24,221,220,4,1,32,3,22,105,110,115,116,115,19,4,
++	160,12,72,164,185,209,205,77,16,0,51,160,49,151,118,246,197,70,70,99,46,237,236,107,142,142,8,93,25,222,23,219,
++	91,24,217,4,1,56,3,22,117,105,110,116,115,19,4,0,13,54,64,188,208,11,190,240,11,224,16,14,226,48,14,228,
++	112,149,195,101,14,231,128,14,233,80,133,141,205,174,205,37,141,172,204,141,110,74,16,84,33,195,115,177,43,147,155,75,
++	123,115,155,18,16,77,200,240,92,236,194,216,236,202,228,166,4,70,29,50,60,151,57,180,48,178,50,185,166,55,178,50,
++	182,41,65,82,134,12,207,69,174,108,238,173,78,110,172,108,110,74,240,85,34,195,115,161,203,131,43,11,114,115,123,163,
++	11,163,75,123,115,155,155,34,240,65,40,212,33,195,115,177,75,43,187,75,34,155,162,11,163,43,155,18,140,66,29,50,
++	60,151,50,55,58,185,60,168,183,52,55,186,185,41,129,46,116,33,195,115,25,123,171,115,163,43,147,155,155,18,164,3,
++	0,0,0,0,121,24,0,0,81,0,0,0,51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,
++	121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,
++	56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,
++	120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,14,240,80,14,51,16,196,29,222,33,28,216,
++	33,29,194,97,30,102,48,137,59,188,131,59,208,67,57,180,3,60,188,131,60,132,3,59,204,240,20,118,96,7,123,104,
++	7,55,104,135,114,104,7,55,128,135,112,144,135,112,96,7,118,40,7,118,248,5,118,120,135,119,128,135,95,8,135,113,
++	24,135,114,152,135,121,152,129,44,238,240,14,238,224,14,245,192,14,236,48,3,98,200,161,28,228,161,28,204,161,28,228,
++	161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,
++	56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,
++	209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,15,239,80,15,244,48,131,129,200,1,31,220,
++	64,28,228,161,28,194,97,29,220,64,28,228,1,0,0,0,113,32,0,0,81,0,0,0,5,160,7,129,223,91,78,46,
++	203,129,191,216,239,7,159,127,219,225,180,27,8,204,6,127,65,235,143,100,47,143,233,111,57,176,73,130,205,128,192,170,
++	117,250,125,86,169,64,32,80,11,164,69,133,72,161,41,88,195,229,59,143,15,44,139,35,0,19,177,2,152,74,17,17,
++	102,8,208,112,249,206,227,7,72,3,68,152,95,220,182,21,64,195,229,59,143,31,32,13,16,97,62,114,219,150,176,13,
++	151,239,60,190,16,80,69,65,68,165,3,12,37,97,0,2,230,23,183,109,15,210,112,249,206,227,11,17,1,76,68,8,
++	52,195,66,152,129,51,92,190,243,248,131,51,221,126,113,219,38,48,13,151,239,60,254,226,0,131,216,60,212,228,23,183,
++	109,14,217,112,249,206,227,71,0,166,82,68,132,253,105,228,8,4,49,248,72,109,12,222,112,249,206,227,71,0,166,82,
++	68,132,253,236,4,76,4,43,0,11,16,249,197,109,91,131,55,92,190,243,248,17,128,169,20,17,97,63,59,1,19,193,
++	10,192,2,68,62,114,219,182,208,13,151,239,60,126,4,96,42,69,68,216,223,70,128,64,172,0,38,54,11,210,16,54,
++	80,13,151,239,60,190,52,57,17,129,82,211,67,77,126,113,219,70,80,13,151,239,60,254,68,92,19,21,17,165,3,12,
++	126,113,219,118,240,12,151,239,60,62,213,0,17,230,23,183,109,1,199,35,253,12,128,52,0,0,0,0,0,0,0,0,
++	72,65,83,72,20,0,0,0,0,0,0,0,132,205,145,15,114,61,207,160,141,117,102,188,69,133,1,100,68,88,73,76,
++	20,28,0,0,101,0,0,0,5,7,0,0,68,88,73,76,5,1,0,0,16,0,0,0,252,27,0,0,66,67,192,222,
++	33,12,0,0,252,6,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,
++	146,1,132,12,37,5,8,25,30,4,139,98,128,24,69,2,66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,
++	72,144,20,32,67,70,136,165,0,25,50,66,228,72,14,144,17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,
++	81,24,0,0,8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,
++	255,255,255,31,0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,
++	121,0,0,0,50,34,136,9,32,100,133,4,19,35,164,132,4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,
++	16,220,193,28,1,24,36,4,64,193,8,64,9,6,34,102,0,230,8,144,98,24,0,0,28,0,33,197,24,0,0,56,
++	12,82,110,26,46,127,194,30,66,242,87,66,90,137,201,47,110,27,21,134,97,24,0,29,247,12,151,63,97,15,33,249,
++	33,208,12,11,129,130,166,40,12,224,0,0,0,0,0,64,79,33,0,0,0,40,42,136,1,24,134,97,24,6,77,101,
++	48,0,131,170,66,24,128,97,208,117,212,112,249,19,246,16,146,207,109,84,177,18,147,95,220,54,34,12,195,48,10,145,
++	1,14,64,90,25,0,0,32,174,56,3,0,56,0,96,24,134,97,24,134,65,94,25,12,0,32,112,142,32,40,131,8,
++	0,52,22,195,1,14,0,16,169,28,8,152,41,12,198,129,29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,30,
++	202,65,14,72,129,15,204,129,29,222,33,28,232,193,15,244,64,15,218,33,29,224,97,30,126,129,30,242,1,30,202,1,
++	5,192,76,214,56,176,67,56,204,195,60,184,1,45,148,3,62,208,67,61,200,67,57,200,1,41,240,129,57,176,195,59,
++	132,3,61,248,1,18,12,148,210,97,4,194,152,169,13,198,129,29,194,97,30,230,193,13,104,161,28,240,129,30,234,65,
++	30,202,65,14,72,129,15,236,161,28,198,129,30,222,65,30,248,192,28,216,225,29,194,129,30,216,0,12,232,192,15,192,
++	192,15,244,64,15,218,33,29,224,97,30,126,129,30,242,1,30,202,1,5,192,76,98,48,14,236,16,14,243,48,15,110,
++	64,11,229,128,15,244,80,15,242,80,14,114,64,10,124,96,15,229,48,14,244,240,14,242,192,7,230,192,14,239,16,14,
++	244,192,6,96,64,7,126,0,6,126,128,132,149,165,246,204,64,154,34,74,152,252,21,192,166,8,16,144,198,208,4,129,
++	88,136,8,152,16,167,97,167,136,18,38,42,34,80,0,208,123,131,16,208,8,89,215,117,93,215,117,165,56,17,128,57,
++	2,80,152,2,32,0,0,0,19,20,114,192,135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,
++	122,80,14,109,0,15,122,48,7,114,160,7,115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,
++	7,109,144,14,113,96,7,122,48,7,114,208,6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,
++	208,6,230,16,7,118,160,7,115,32,7,109,96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,
++	109,224,14,120,160,7,113,96,7,122,48,7,114,160,7,118,64,7,58,15,36,144,33,35,69,68,128,29,76,48,164,193,
++	48,0,0,16,0,0,48,228,33,0,0,0,0,0,0,0,0,0,0,96,200,131,0,1,16,0,0,0,0,0,0,0,
++	192,144,71,1,2,64,0,0,0,0,0,0,0,128,33,207,3,4,192,0,0,0,0,0,0,0,0,67,158,8,8,128,
++	0,0,0,0,0,0,0,0,134,60,19,16,0,1,0,0,0,0,0,0,0,12,121,42,32,0,2,0,0,0,0,0,
++	0,0,24,242,92,64,0,4,0,0,0,0,0,0,0,48,228,209,128,0,24,0,0,0,0,0,0,0,96,200,195,1,
++	1,32,0,0,0,0,0,0,0,192,144,199,3,2,64,0,0,0,0,0,0,0,128,33,15,24,0,1,48,0,0,0,
++	0,0,0,0,192,144,135,3,2,96,0,0,0,0,0,0,0,128,33,207,24,0,1,32,0,0,0,0,0,0,0,192,
++	144,167,12,128,0,24,0,0,0,0,0,0,0,32,11,4,23,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,
++	198,4,67,2,74,160,20,74,162,24,70,0,138,160,64,10,161,0,5,202,160,60,136,30,1,160,163,36,202,160,16,70,
++	0,138,160,64,136,46,64,64,64,16,114,103,0,8,158,1,32,121,6,128,230,177,16,131,0,0,0,64,16,82,103,0,
++	40,24,11,2,16,65,97,8,199,24,150,32,121,142,166,0,121,24,0,0,128,0,0,0,26,3,76,144,70,2,19,196,
++	49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,161,201,169,129,1,65,17,139,129,177,9,203,
++	177,137,33,75,217,16,4,19,4,0,154,32,0,209,6,97,32,38,8,128,180,65,24,12,10,112,115,19,4,96,218,48,
++	32,9,49,65,0,168,9,130,26,156,1,129,9,2,80,109,16,22,99,67,178,48,205,178,12,206,242,76,16,220,96,12,
++	54,36,67,212,44,195,224,44,207,4,1,14,200,96,130,0,88,19,4,224,218,32,44,213,134,196,153,154,97,25,168,197,
++	218,48,64,210,53,65,144,131,50,152,32,0,216,6,100,201,154,101,25,52,96,67,176,109,32,48,128,3,38,8,115,96,
++	6,27,2,111,130,80,4,60,224,230,190,218,194,210,220,184,76,89,125,65,189,205,165,209,165,189,185,77,16,14,110,130,
++	112,116,27,130,101,130,112,120,19,132,227,155,32,0,217,6,1,13,208,96,195,178,136,193,24,144,65,25,152,193,96,6,
++	203,25,164,1,17,170,34,172,161,167,39,41,162,9,194,1,6,27,150,97,13,198,224,12,202,128,13,6,54,24,206,32,
++	13,54,8,106,208,6,76,166,172,190,168,194,228,206,202,232,38,8,71,24,76,16,0,109,131,128,6,113,176,97,89,222,
++	96,12,224,160,12,206,96,48,131,229,12,228,96,67,48,7,27,6,55,160,3,96,130,64,7,98,176,65,88,236,96,67,
++	1,6,97,80,7,221,29,112,72,115,163,227,243,214,230,150,6,247,70,87,230,70,7,50,134,22,38,199,104,42,173,13,
++	142,173,12,100,232,101,104,101,5,132,74,40,40,104,67,176,7,19,4,58,216,54,12,122,192,7,125,176,97,200,3,63,
++	232,131,13,195,31,252,65,31,84,97,99,179,107,115,73,35,43,115,163,155,18,4,85,200,240,92,236,202,228,230,210,222,
++	220,166,4,68,19,50,60,23,187,48,54,187,50,185,41,129,81,135,12,207,101,14,45,140,172,76,174,233,141,172,140,109,
++	74,144,148,33,195,115,145,43,155,123,171,147,27,43,155,155,18,112,117,200,240,92,236,210,202,238,146,200,166,232,194,232,
++	202,166,4,94,29,50,60,151,50,55,58,185,60,168,183,52,55,186,185,41,193,29,0,0,121,24,0,0,81,0,0,0,
 +	51,8,128,28,196,225,28,102,20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,
 +	14,244,128,14,51,12,66,30,194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,
 +	61,204,120,140,116,112,7,123,8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,
@@ -6549,204 +7258,169 @@ index 0000000..31c940b
 +	97,6,214,144,67,57,200,67,57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,
 +	59,212,3,59,176,195,12,196,33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,
 +	246,16,14,242,192,14,225,144,15,239,80,15,244,48,131,129,200,1,31,220,64,28,228,161,28,194,97,29,220,64,28,228,
-+	1,0,0,0,113,32,0,0,67,0,0,0,150,96,13,151,239,60,62,176,44,142,0,76,196,10,96,42,69,68,152,25,
-+	64,195,229,59,143,31,32,13,16,97,126,113,219,54,0,13,151,239,60,126,128,52,64,132,249,200,109,27,194,54,92,190,
-+	243,248,66,64,21,5,17,149,14,48,148,132,1,8,152,95,220,182,57,72,195,229,59,143,47,68,4,48,17,33,208,12,
-+	11,97,4,206,112,249,206,227,15,206,116,251,197,109,91,192,52,92,190,243,248,139,3,12,98,243,80,147,95,220,182,53,
-+	100,195,229,59,143,31,1,152,74,17,17,246,167,145,35,16,196,224,35,181,45,120,195,229,59,143,31,1,152,74,17,17,
-+	246,179,19,48,17,172,0,44,64,228,23,183,109,12,222,112,249,206,227,71,0,166,82,68,132,253,236,4,76,4,43,0,
-+	11,16,249,200,109,155,66,55,92,190,243,248,17,128,169,20,17,97,127,27,1,2,177,2,152,216,44,72,67,152,64,53,
-+	92,190,243,248,210,228,68,4,74,77,15,53,249,197,109,219,65,53,92,190,243,248,19,113,77,84,68,148,14,48,248,197,
-+	109,91,193,51,92,190,243,248,84,3,68,152,95,220,182,1,28,143,244,51,0,210,0,0,0,0,0,0,72,65,83,72,
-+	20,0,0,0,0,0,0,0,108,44,106,35,87,9,85,156,242,191,59,78,16,243,83,20,68,88,73,76,120,23,0,0,
-+	101,0,0,0,222,5,0,0,68,88,73,76,5,1,0,0,16,0,0,0,96,23,0,0,66,67,192,222,33,12,0,0,
-+	213,5,0,0,11,130,32,0,2,0,0,0,19,0,0,0,7,129,35,145,65,200,4,73,6,16,50,57,146,1,132,12,
-+	37,5,8,25,30,4,139,98,128,24,69,2,66,146,11,66,196,16,50,20,56,8,24,75,10,50,98,136,72,144,20,32,
-+	67,70,136,165,0,25,50,66,228,72,14,144,17,35,196,80,65,81,129,140,225,131,229,138,4,49,70,6,81,24,0,0,
-+	8,0,0,0,27,140,224,255,255,255,255,7,64,2,168,13,132,240,255,255,255,255,3,32,109,48,134,255,255,255,255,31,
-+	0,9,168,0,73,24,0,0,3,0,0,0,19,130,96,66,32,76,8,6,0,0,0,0,137,32,0,0,87,0,0,0,
-+	50,34,136,9,32,100,133,4,19,35,164,132,4,19,35,227,132,161,144,20,18,76,140,140,11,132,196,76,16,196,193,8,
-+	64,9,0,10,102,0,230,8,192,96,142,0,41,198,64,16,68,65,144,81,12,128,32,136,98,32,164,16,4,65,16,164,
-+	20,100,32,134,97,24,134,129,152,50,12,196,64,78,33,6,98,24,8,186,105,184,252,9,123,8,201,95,9,105,37,38,
-+	191,184,109,84,12,195,48,16,84,220,51,92,254,132,61,132,228,135,64,51,44,4,10,166,162,72,4,69,16,4,65,16,
-+	4,85,71,13,151,63,97,15,33,249,220,70,21,43,49,249,197,109,35,98,24,134,161,16,23,65,17,132,149,129,32,8,
-+	210,138,3,16,4,69,16,195,48,12,195,48,12,196,149,97,32,8,242,230,8,130,50,128,4,65,97,49,40,162,32,8,
-+	144,198,129,128,153,194,96,28,216,33,28,230,97,30,220,128,22,202,1,31,232,161,30,228,161,28,228,128,20,248,192,28,
-+	216,225,29,194,129,30,252,64,15,244,160,29,210,1,30,230,225,23,232,33,31,224,161,28,80,64,204,100,141,3,59,132,
-+	195,60,204,131,27,208,66,57,224,3,61,212,131,60,148,131,28,144,2,31,152,3,59,188,67,56,208,131,31,32,97,48,
-+	233,60,51,144,166,136,18,38,127,5,176,41,2,4,164,49,52,65,32,22,34,2,38,196,105,216,41,162,132,137,138,8,
-+	20,16,148,14,35,16,195,13,66,64,35,100,93,215,117,93,215,149,216,68,32,230,8,64,97,10,0,0,19,20,114,192,
-+	135,116,96,135,54,104,135,121,104,3,114,192,135,13,175,80,14,109,208,14,122,80,14,109,0,15,122,48,7,114,160,7,
-+	115,32,7,109,144,14,113,160,7,115,32,7,109,144,14,120,160,7,115,32,7,109,144,14,113,96,7,122,48,7,114,208,
-+	6,233,48,7,114,160,7,115,32,7,109,144,14,118,64,7,122,96,7,116,208,6,230,16,7,118,160,7,115,32,7,109,
-+	96,14,115,32,7,122,48,7,114,208,6,230,96,7,116,160,7,118,64,7,109,224,14,120,160,7,113,96,7,122,48,7,
-+	114,160,7,118,64,7,67,158,0,0,0,0,0,0,0,0,0,0,0,134,60,6,16,0,1,0,0,0,0,0,0,0,
-+	12,121,16,32,0,4,0,0,0,0,0,0,0,24,242,40,64,0,4,0,0,0,0,0,0,0,48,228,97,128,0,8,
-+	0,0,0,0,0,0,0,96,200,227,0,1,16,0,0,0,0,0,0,0,192,144,7,2,2,32,0,0,0,0,0,0,
-+	0,128,33,79,5,4,192,0,0,0,0,0,0,0,0,67,30,12,8,128,1,0,0,0,0,0,0,0,134,60,26,16,
-+	0,2,0,0,0,0,0,0,0,12,121,56,32,0,4,0,0,0,0,0,0,0,24,242,120,64,0,12,0,0,0,0,
-+	0,0,0,48,228,209,128,0,24,0,0,0,0,0,0,0,96,200,19,6,64,0,8,0,0,0,0,0,0,0,48,228,
-+	25,3,32,0,6,0,0,0,0,0,0,0,200,2,1,0,18,0,0,0,50,30,152,24,25,17,76,144,140,9,38,71,
-+	198,4,67,34,74,160,20,74,162,24,70,0,138,160,64,10,161,0,5,202,160,60,168,40,137,50,40,132,17,128,34,40,
-+	16,122,11,16,16,16,132,212,25,0,106,103,0,200,29,11,49,8,0,0,0,4,33,116,6,0,0,0,121,24,0,0,
-+	107,0,0,0,26,3,76,144,70,2,19,196,49,32,195,27,67,129,147,75,179,11,163,43,75,1,137,113,193,113,129,113,
-+	161,201,169,129,1,65,17,139,129,177,9,203,177,137,33,75,217,16,4,19,4,226,153,32,16,208,6,97,32,38,8,68,
-+	180,65,24,12,10,112,115,19,4,66,218,48,32,9,49,65,32,166,9,2,26,144,1,129,9,2,65,109,16,22,99,67,
-+	178,48,205,178,12,206,242,76,16,212,32,12,38,8,68,53,65,32,172,13,194,50,109,72,134,168,25,150,65,90,168,13,
-+	2,84,77,16,218,64,12,38,8,196,181,1,89,174,102,89,6,12,216,16,100,27,8,11,208,128,9,130,27,140,193,134,
-+	128,155,32,8,0,15,184,185,175,182,176,52,55,46,83,86,95,80,111,115,105,116,105,111,110,19,132,66,155,32,20,219,
-+	134,96,153,32,20,220,4,161,232,54,44,11,24,132,129,24,140,1,25,12,100,176,148,1,64,132,170,8,107,232,233,73,
-+	138,104,130,80,120,19,4,2,219,32,164,65,26,108,88,134,51,8,131,50,24,3,52,24,208,96,40,3,53,216,32,152,
-+	193,26,48,153,178,250,162,10,147,59,43,163,155,32,20,223,4,129,200,54,8,105,240,6,27,150,165,13,194,192,13,198,
-+	160,12,6,50,88,202,0,14,54,4,113,176,97,96,3,57,0,38,8,111,0,6,27,132,133,14,54,20,222,55,7,91,
-+	29,84,97,99,179,107,115,73,35,43,115,163,155,18,4,85,200,240,92,236,202,228,230,210,222,220,166,4,68,19,50,60,
-+	23,187,48,54,187,50,185,41,129,81,135,12,207,101,14,45,140,172,76,174,233,141,172,140,109,74,144,148,33,195,115,145,
-+	43,155,123,171,147,27,43,155,155,18,104,117,200,240,92,236,210,202,238,146,200,166,232,194,232,202,166,4,92,29,50,60,
-+	151,50,55,58,185,60,168,183,52,55,186,185,41,65,29,0,121,24,0,0,81,0,0,0,51,8,128,28,196,225,28,102,
-+	20,1,61,136,67,56,132,195,140,66,128,7,121,120,7,115,152,113,12,230,0,15,237,16,14,244,128,14,51,12,66,30,
-+	194,193,29,206,161,28,102,48,5,61,136,67,56,132,131,27,204,3,61,200,67,61,140,3,61,204,120,140,116,112,7,123,
-+	8,7,121,72,135,112,112,7,122,112,3,118,120,135,112,32,135,25,204,17,14,236,144,14,225,48,15,110,48,15,227,240,
-+	14,240,80,14,51,16,196,29,222,33,28,216,33,29,194,97,30,102,48,137,59,188,131,59,208,67,57,180,3,60,188,131,
-+	60,132,3,59,204,240,20,118,96,7,123,104,7,55,104,135,114,104,7,55,128,135,112,144,135,112,96,7,118,40,7,118,
-+	248,5,118,120,135,119,128,135,95,8,135,113,24,135,114,152,135,121,152,129,44,238,240,14,238,224,14,245,192,14,236,48,
-+	3,98,200,161,28,228,161,28,204,161,28,228,161,28,220,97,28,202,33,28,196,129,29,202,97,6,214,144,67,57,200,67,
-+	57,152,67,57,200,67,57,184,195,56,148,67,56,136,3,59,148,195,47,188,131,60,252,130,59,212,3,59,176,195,12,196,
-+	33,7,124,112,3,122,40,135,118,128,135,25,209,67,14,248,224,6,228,32,14,231,224,6,246,16,14,242,192,14,225,144,
-+	15,239,80,15,244,48,131,129,200,1,31,220,64,28,228,161,28,194,97,29,220,64,28,228,1,0,0,0,113,32,0,0,
-+	67,0,0,0,150,96,13,151,239,60,62,176,44,142,0,76,196,10,96,42,69,68,152,25,64,195,229,59,143,31,32,13,
-+	16,97,126,113,219,54,0,13,151,239,60,126,128,52,64,132,249,200,109,27,194,54,92,190,243,248,66,64,21,5,17,149,
-+	14,48,148,132,1,8,152,95,220,182,57,72,195,229,59,143,47,68,4,48,17,33,208,12,11,97,4,206,112,249,206,227,
-+	15,206,116,251,197,109,91,192,52,92,190,243,248,139,3,12,98,243,80,147,95,220,182,53,100,195,229,59,143,31,1,152,
-+	74,17,17,246,167,145,35,16,196,224,35,181,45,120,195,229,59,143,31,1,152,74,17,17,246,179,19,48,17,172,0,44,
-+	64,228,23,183,109,12,222,112,249,206,227,71,0,166,82,68,132,253,236,4,76,4,43,0,11,16,249,200,109,155,66,55,
-+	92,190,243,248,17,128,169,20,17,97,127,27,1,2,177,2,152,216,44,72,67,152,64,53,92,190,243,248,210,228,68,4,
-+	74,77,15,53,249,197,109,219,65,53,92,190,243,248,19,113,77,84,68,148,14,48,248,197,109,91,193,51,92,190,243,248,
-+	84,3,68,152,95,220,182,1,28,143,244,51,0,210,0,0,97,32,0,0,231,3,0,0,19,4,122,16,11,4,0,0,
-+	57,0,0,0,4,214,192,8,0,21,37,64,68,105,20,70,193,148,77,33,213,64,177,148,92,57,148,76,17,6,20,228,
-+	64,129,14,20,188,64,161,11,148,255,64,153,11,148,32,66,145,11,20,83,25,149,210,12,64,217,149,27,13,99,4,32,
-+	8,130,40,24,140,17,240,98,47,166,96,48,70,160,226,245,169,251,194,24,65,153,202,100,236,141,17,128,32,8,210,224,
-+	48,70,0,130,32,136,126,99,4,255,105,206,33,24,140,17,236,254,40,179,96,48,70,0,130,32,168,130,193,24,193,59,
-+	147,38,206,141,17,168,120,125,170,221,24,1,138,230,249,248,140,17,188,52,188,190,222,24,1,251,210,42,24,6,99,4,
-+	56,156,154,189,55,70,0,130,32,72,130,193,24,129,106,243,51,141,7,99,4,172,249,230,120,53,70,0,130,224,189,139,
-+	193,24,1,8,130,32,8,10,99,4,32,8,130,32,24,140,17,128,32,8,226,191,48,70,0,130,32,8,127,99,4,32,
-+	8,130,248,55,2,0,0,0,35,6,9,0,130,96,48,6,172,176,6,125,176,10,167,64,7,35,6,9,0,130,96,48,
-+	6,173,192,6,126,128,10,168,80,7,35,6,9,0,130,96,48,6,174,208,6,126,144,10,169,96,7,35,6,9,0,130,
-+	96,96,240,194,41,184,130,42,128,194,55,98,144,0,32,8,6,70,47,160,194,43,172,194,29,128,193,136,193,1,128,32,
-+	24,96,183,0,6,195,43,140,38,4,192,104,130,16,152,80,200,199,132,66,62,39,16,116,2,65,103,16,116,6,65,37,
-+	236,1,148,192,7,48,98,112,0,32,8,6,202,57,180,129,113,11,35,6,7,0,130,96,160,160,131,27,24,184,48,98,
-+	112,0,32,8,6,74,58,196,129,64,140,24,28,0,8,130,129,162,14,114,32,16,35,6,13,0,130,96,80,157,3,31,
-+	76,187,32,4,112,0,7,112,0,7,163,9,1,48,28,17,92,202,55,203,16,8,193,21,131,93,49,152,9,28,124,76,
-+	232,224,99,66,69,31,19,42,250,140,24,28,0,8,130,1,246,14,120,176,161,195,104,66,0,140,38,8,130,9,133,124,
-+	76,40,228,51,154,80,4,163,9,198,96,132,0,31,35,4,248,140,24,28,0,8,130,1,134,15,161,64,6,237,48,154,
-+	16,4,163,9,2,96,84,16,159,17,131,3,0,65,48,128,252,1,21,2,57,48,34,160,143,5,136,124,70,19,14,193,
-+	132,128,62,70,40,242,25,77,80,6,19,2,250,204,18,8,3,21,3,18,152,3,48,80,49,16,1,58,0,3,21,131,
-+	20,168,3,48,80,1,6,180,17,200,6,48,203,48,228,65,48,154,16,7,194,5,4,141,24,28,0,8,130,129,242,18,
-+	181,16,140,68,5,111,0,35,6,7,0,130,96,160,196,196,45,4,33,49,98,112,0,32,8,6,138,76,232,66,208,6,
-+	35,6,13,0,130,96,80,189,4,57,236,193,72,4,105,128,11,184,128,11,184,48,154,16,0,195,17,193,31,40,223,44,
-+	3,81,4,71,12,118,109,48,152,9,164,0,31,19,74,1,62,38,244,1,125,76,232,3,250,140,24,28,0,8,130,1,
-+	118,19,224,48,10,48,49,154,16,0,163,9,130,96,66,33,31,19,10,249,140,38,20,193,104,130,49,24,33,192,199,8,
-+	1,62,35,6,7,0,130,96,128,129,69,58,176,66,77,140,38,4,193,104,130,0,24,21,196,103,196,224,0,64,16,12,
-+	32,179,128,135,64,23,140,8,232,99,1,34,159,209,132,67,48,33,160,143,17,138,124,70,19,148,193,132,128,62,179,4,
-+	197,64,197,128,16,118,49,12,84,12,4,129,23,195,64,197,32,17,122,49,12,84,12,126,65,240,197,80,180,96,6,49,
-+	98,112,0,32,8,6,138,93,240,67,96,22,35,6,7,0,130,96,160,220,197,63,4,178,48,98,208,0,32,8,6,21,
-+	93,164,4,56,160,69,224,10,253,208,15,253,208,15,163,9,1,48,28,17,144,131,242,205,50,24,71,112,196,96,39,11,
-+	131,153,144,14,240,49,65,29,224,99,130,56,208,199,4,113,160,207,136,193,1,128,32,24,96,124,81,18,232,80,23,163,
-+	9,1,48,154,32,8,38,20,242,49,161,144,207,104,66,17,140,38,24,131,17,2,124,140,16,224,51,98,112,0,32,8,
-+	6,88,105,184,68,60,232,197,104,66,16,140,38,8,128,81,65,124,70,12,14,0,4,193,0,90,141,154,8,254,193,136,
-+	128,62,22,32,242,25,77,56,4,19,2,250,24,161,200,103,52,65,25,76,8,232,51,75,112,12,84,12,136,1,34,197,
-+	64,197,64,24,34,82,12,84,12,146,65,34,197,64,5,24,184,139,193,46,197,44,3,146,4,38,188,66,124,70,12,12,
-+	0,4,193,192,201,13,214,8,102,9,146,129,138,65,64,120,228,24,142,72,131,147,16,62,91,131,89,136,207,44,131,178,
-+	8,35,6,6,0,130,96,224,244,6,108,4,179,4,203,64,197,32,40,100,146,140,24,28,0,8,130,1,228,27,120,81,
-+	4,118,11,56,33,31,11,94,2,62,195,17,67,32,124,195,17,69,82,124,86,7,189,16,31,171,131,94,136,143,253,130,
-+	20,31,251,5,41,62,246,11,82,124,166,27,138,193,152,110,40,134,99,186,225,25,144,250,5,150,128,17,131,3,0,65,
-+	48,80,222,163,46,130,223,24,49,56,0,16,4,3,5,62,240,34,80,137,17,131,6,0,65,48,168,218,67,52,114,34,
-+	60,80,34,176,11,187,176,11,187,24,77,8,128,225,136,160,39,148,111,150,129,105,130,91,137,193,174,24,204,4,177,128,
-+	143,9,99,1,31,19,118,130,62,38,236,4,125,70,12,14,0,4,193,0,171,15,191,8,11,247,24,77,8,128,209,4,
-+	65,48,161,144,143,9,133,124,70,19,138,96,52,193,24,140,16,224,99,132,0,159,17,131,3,0,65,48,192,252,227,52,
-+	212,98,62,70,19,130,96,52,65,0,140,10,226,51,98,112,0,32,8,6,16,137,184,70,128,23,70,4,244,177,0,145,
-+	207,104,194,33,152,16,208,199,8,69,62,163,9,202,96,66,64,159,89,130,102,160,98,64,24,121,89,6,42,6,130,161,
-+	151,101,160,98,144,24,123,89,6,42,6,125,97,240,101,169,184,32,137,24,49,56,0,16,4,3,133,70,116,35,32,145,
-+	17,131,3,0,65,48,80,106,164,55,130,183,24,49,104,0,16,4,131,74,70,206,195,47,76,164,45,130,221,216,141,221,
-+	216,141,209,132,0,24,142,8,68,67,249,102,25,156,39,56,184,24,236,138,193,76,56,13,248,152,128,26,240,49,1,52,
-+	232,99,2,104,208,103,196,224,0,64,16,12,48,29,25,15,211,152,145,209,132,0,24,77,16,4,19,10,249,152,80,200,
-+	103,52,161,8,70,19,140,193,8,1,62,70,8,240,25,49,56,0,16,4,3,108,76,216,227,53,112,100,52,33,8,70,
-+	19,4,192,168,32,62,35,6,7,0,130,96,0,165,201,124,4,189,97,68,64,31,11,16,249,140,38,28,130,9,1,125,
-+	140,80,228,51,154,160,12,38,4,244,153,37,120,6,42,6,196,225,155,102,160,98,32,28,191,105,6,42,6,201,1,157,
-+	102,160,2,12,212,200,65,163,102,150,1,138,2,19,218,34,62,35,6,6,0,130,96,224,220,137,154,4,179,4,209,64,
-+	197,32,64,184,243,12,71,164,65,121,8,159,173,65,92,196,103,150,65,154,132,17,3,3,0,65,48,112,246,196,77,130,
-+	89,130,105,160,98,16,36,240,137,70,12,14,0,4,193,0,226,19,27,41,130,225,136,160,23,132,175,122,33,216,225,8,
-+	2,41,62,163,3,189,136,143,209,129,94,196,199,248,34,138,143,241,69,20,31,227,139,40,62,211,13,197,96,76,55,20,
-+	195,49,221,224,12,136,5,191,32,31,27,126,65,62,38,4,241,49,35,28,228,99,5,57,200,199,132,32,62,134,152,131,
-+	124,76,49,7,249,152,16,196,103,196,96,1,64,16,12,152,89,185,145,131,8,14,34,24,142,8,88,68,248,70,12,22,
-+	0,4,193,128,169,149,28,105,13,214,88,141,214,96,141,213,24,49,48,0,16,4,3,167,86,210,36,152,101,160,170,97,
-+	196,192,0,64,16,12,28,91,81,19,194,2,70,62,38,40,242,177,1,145,207,44,129,101,179,81,200,199,88,36,136,143,
-+	209,198,33,31,115,145,32,62,86,27,137,124,12,70,130,248,204,18,88,3,21,131,68,41,213,64,197,32,81,72,53,80,
-+	49,72,148,81,141,24,44,0,8,130,1,67,46,104,50,8,1,111,236,134,110,12,71,4,48,34,124,102,35,69,124,236,
-+	70,138,248,24,142,20,241,153,110,24,16,98,186,97,64,138,233,134,1,49,70,12,14,0,4,193,0,67,151,56,161,17,
-+	95,25,77,8,4,35,143,51,145,143,5,59,2,159,233,134,31,225,17,56,176,64,144,143,5,133,124,44,80,228,99,130,
-+	34,31,27,20,249,24,24,140,137,124,172,8,228,99,1,124,200,199,4,248,144,143,13,240,33,31,155,143,33,62,22,36,
-+	240,49,250,32,226,99,129,2,31,171,143,34,62,22,44,240,25,49,56,0,16,4,3,172,95,76,37,77,226,101,52,33,
-+	0,70,19,132,96,52,97,16,70,12,22,0,4,193,128,41,153,84,73,142,98,16,130,209,132,98,176,64,128,207,136,193,
-+	1,128,32,24,96,36,211,42,112,66,47,163,9,1,48,154,32,4,163,9,131,48,98,176,0,32,8,6,12,203,192,10,
-+	228,48,131,16,140,38,20,131,5,2,124,70,12,14,0,4,193,0,91,25,90,185,147,126,25,77,8,128,209,4,33,24,
-+	77,24,132,17,131,5,0,65,48,96,102,230,86,174,106,26,132,96,52,161,24,44,16,224,51,98,176,0,32,8,6,140,
-+	205,232,138,81,16,70,65,140,24,24,0,8,130,129,99,51,234,18,88,128,200,199,4,68,62,54,32,242,25,49,88,0,
-+	16,4,3,102,103,126,69,14,226,0,14,6,33,24,77,128,131,193,102,228,86,228,99,129,170,192,199,8,93,145,207,136,
-+	129,1,128,32,24,56,63,67,47,129,5,176,34,31,179,149,32,62,118,20,242,49,130,144,143,5,130,124,44,32,228,51,
-+	98,96,0,32,8,6,154,216,196,139,188,140,24,68,0,8,130,1,39,54,244,18,200,74,206,212,75,24,104,211,172,204,
-+	202,172,208,74,174,140,24,24,0,8,130,65,24,252,140,189,4,35,6,6,0,130,96,160,133,13,190,8,195,13,193,207,
-+	128,193,44,195,133,5,35,6,6,0,130,96,160,141,205,190,16,195,13,65,216,128,193,5,68,140,24,24,0,8,130,129,
-+	119,54,255,114,204,18,96,3,21,131,112,233,149,53,80,65,24,151,168,89,195,17,2,175,48,223,44,3,151,5,195,13,
-+	194,216,132,193,112,3,209,44,21,8,59,203,192,105,193,136,129,1,128,32,24,104,112,243,47,32,51,98,16,1,32,8,
-+	6,28,220,136,76,0,46,103,51,50,111,128,6,97,0,133,75,184,136,203,185,140,24,24,0,8,130,65,24,180,13,201,
-+	4,35,6,6,0,130,96,160,189,141,201,8,195,13,65,219,128,193,44,195,198,5,35,6,6,0,130,96,160,197,77,202,
-+	16,195,13,193,219,128,193,5,68,140,24,24,0,8,130,129,87,55,45,115,204,18,112,3,37,132,150,105,24,177,241,154,
-+	54,80,50,120,153,135,17,27,110,105,195,13,2,220,132,193,5,68,140,24,28,0,8,130,1,214,55,38,147,46,117,51,
-+	154,16,12,23,16,52,28,97,188,203,240,77,55,196,11,188,4,35,6,7,0,130,96,0,145,142,203,32,241,50,220,64,
-+	240,141,25,204,50,116,105,16,140,24,28,0,8,130,1,70,58,45,3,47,122,51,154,16,4,195,17,65,189,8,223,44,
-+	131,151,6,129,145,130,190,200,199,252,96,95,228,51,98,96,0,32,8,6,14,235,152,141,48,98,96,0,32,8,6,78,
-+	235,156,141,96,2,201,200,199,132,146,145,207,136,129,1,128,32,24,56,176,115,54,194,136,129,1,128,32,24,56,177,131,
-+	54,130,5,41,3,31,27,84,6,62,35,6,11,0,130,96,192,212,78,206,16,3,33,4,129,5,5,124,76,48,25,249,
-+	152,113,192,199,2,1,62,22,16,242,25,49,48,0,16,4,3,71,119,226,38,176,0,103,228,51,75,240,13,84,16,233,
-+	112,6,122,224,13,84,12,233,112,6,114,224,13,84,12,233,112,6,114,224,13,84,16,233,112,6,106,231,93,48,152,5,
-+	47,3,159,3,131,193,76,8,232,51,98,96,0,32,8,6,14,249,252,77,48,98,112,0,32,8,6,152,248,172,141,203,
-+	224,206,104,66,16,88,48,200,199,16,179,145,143,5,14,124,70,12,12,0,4,193,192,81,31,211,9,140,8,228,51,98,
-+	96,0,32,8,6,14,251,164,206,96,129,33,159,17,131,5,0,65,48,96,222,103,110,134,96,103,134,96,103,70,12,12,
-+	0,4,193,192,121,159,209,9,44,40,228,99,2,33,159,17,3,3,0,65,48,208,220,167,111,252,102,196,32,2,64,16,
-+	12,56,247,1,157,192,103,202,39,116,218,193,28,126,225,103,6,129,40,155,17,3,3,0,65,48,8,131,245,17,157,96,
-+	196,192,0,64,16,12,180,246,33,29,97,184,33,88,31,48,152,101,0,131,48,8,70,12,12,0,4,193,64,123,159,211,
-+	33,134,27,130,246,1,131,11,136,24,49,48,0,16,4,3,111,126,86,231,152,37,8,131,129,138,65,0,3,89,251,6,
-+	42,8,3,12,116,239,27,142,16,208,134,249,102,25,202,64,12,130,225,6,225,125,194,96,184,129,200,133,165,2,97,103,
-+	25,202,96,12,130,17,3,3,0,65,48,208,248,103,117,88,103,196,32,2,64,16,12,56,254,113,157,128,109,230,231,117,
-+	246,129,30,218,129,23,34,72,154,155,17,3,3,0,65,48,8,131,252,129,157,96,196,192,0,64,16,12,180,253,145,29,
-+	97,184,33,200,31,48,152,101,32,131,50,8,70,12,12,0,4,193,64,235,159,218,33,134,27,130,253,1,131,11,136,24,
-+	49,48,0,16,4,3,47,132,114,231,152,37,40,131,129,18,66,19,3,45,12,8,50,160,191,49,24,40,25,60,49,240,
-+	194,128,32,3,120,27,131,225,136,192,110,152,111,150,225,12,204,32,48,55,192,27,248,216,224,6,240,169,34,14,118,184,
-+	33,0,161,48,184,128,136,89,130,51,24,168,32,4,51,64,135,50,24,168,24,24,51,64,135,50,24,168,24,24,51,64,
-+	135,50,48,58,72,33,24,12,55,4,178,0,6,179,12,104,240,5,70,204,1,125,102,9,210,96,160,131,96,208,192,45,
-+	58,183,224,6,58,6,2,13,204,162,51,11,110,160,99,112,208,0,45,58,180,224,6,58,6,7,13,208,162,67,11,110,
-+	56,66,48,29,225,51,97,160,207,116,67,128,58,194,112,67,145,58,205,112,3,2,67,97,80,129,176,179,12,115,160,6,
-+	193,136,129,1,128,32,24,56,96,52,67,38,49,28,17,128,15,241,205,50,172,193,28,4,35,6,7,0,130,96,128,253,
-+	16,250,172,78,13,141,38,4,128,5,48,1,159,17,3,3,0,65,48,208,194,8,126,226,103,196,32,2,64,16,12,184,
-+	48,154,159,32,118,112,136,126,192,34,39,4,217,145,29,217,169,29,220,25,49,48,0,16,4,131,48,240,161,250,9,70,
-+	12,12,0,4,193,64,3,163,251,17,134,27,2,31,2,131,89,6,54,104,131,96,196,192,0,64,16,12,52,49,210,31,
-+	98,184,33,0,35,48,24,49,48,0,16,4,3,175,140,250,199,152,37,104,131,129,138,65,96,3,187,91,131,129,10,48,
-+	48,216,0,7,131,53,184,128,136,225,136,97,119,152,111,184,129,224,157,165,136,96,107,8,118,150,33,14,220,32,24,49,
-+	48,0,16,4,3,237,141,252,231,127,70,12,34,0,4,193,128,123,163,16,10,126,199,140,68,200,45,206,2,2,31,240,
-+	1,159,241,49,159,17,3,3,0,65,48,8,3,54,26,161,96,196,192,0,64,16,12,52,55,42,33,97,184,33,96,35,
-+	48,152,101,120,3,56,8,70,12,12,0,4,193,64,131,35,20,34,134,27,2,55,2,131,17,3,3,0,65,48,240,230,
-+	104,133,140,89,2,56,24,168,24,132,55,144,61,55,24,168,0,3,227,13,232,48,112,131,11,136,152,37,136,131,129,10,
-+	66,128,3,175,13,6,42,6,4,14,200,160,13,134,27,132,56,10,131,225,6,129,125,152,18,130,157,101,152,3,57,8,
-+	70,12,14,0,4,193,0,251,35,20,90,159,58,26,77,8,0,11,140,248,140,24,28,0,8,130,1,68,74,46,148,6,
-+	193,44,193,28,12,148,12,180,144,6,180,16,7,130,28,208,130,26,12,55,196,65,30,129,193,44,3,29,212,65,96,2,
-+	10,193,199,2,21,146,207,136,129,1,128,32,24,56,170,244,67,129,5,251,35,31,11,161,32,62,54,12,242,177,64,144,
-+	143,241,79,16,159,89,130,58,24,168,24,4,58,208,191,57,152,101,184,3,59,80,236,46,102,8,62,22,212,144,124,70,
-+	12,12,0,4,193,192,153,37,52,10,44,32,33,249,152,10,5,241,177,97,144,143,5,130,124,102,9,240,96,196,192,0,
-+	64,16,12,28,92,90,37,191,176,160,135,228,51,98,96,0,32,8,6,142,46,189,81,96,193,10,201,199,98,40,136,143,
-+	13,131,124,44,16,228,51,75,128,7,3,21,3,100,7,194,29,88,240,66,240,177,32,146,143,5,47,4,31,11,88,65,
-+	62,22,67,65,124,102,9,242,96,160,98,16,240,128,12,3,97,196,32,1,64,16,12,144,116,218,37,92,194,37,87,146,
-+	161,17,131,4,0,65,48,64,210,105,151,112,9,151,72,73,134,70,12,18,0,4,193,0,73,167,93,194,37,92,106,37,
-+	25,26,49,72,0,16,4,3,36,157,118,9,151,112,9,150,2,4,0,0,0,0,0,0,
++	1,0,0,0,113,32,0,0,81,0,0,0,5,160,7,129,223,91,78,46,203,129,191,216,239,7,159,127,219,225,180,27,
++	8,204,6,127,65,235,143,100,47,143,233,111,57,176,73,130,205,128,192,170,117,250,125,86,169,64,32,80,11,164,69,133,
++	72,161,41,88,195,229,59,143,15,44,139,35,0,19,177,2,152,74,17,17,102,8,208,112,249,206,227,7,72,3,68,152,
++	95,220,182,21,64,195,229,59,143,31,32,13,16,97,62,114,219,150,176,13,151,239,60,190,16,80,69,65,68,165,3,12,
++	37,97,0,2,230,23,183,109,15,210,112,249,206,227,11,17,1,76,68,8,52,195,66,152,129,51,92,190,243,248,131,51,
++	221,126,113,219,38,48,13,151,239,60,254,226,0,131,216,60,212,228,23,183,109,14,217,112,249,206,227,71,0,166,82,68,
++	132,253,105,228,8,4,49,248,72,109,12,222,112,249,206,227,71,0,166,82,68,132,253,236,4,76,4,43,0,11,16,249,
++	197,109,91,131,55,92,190,243,248,17,128,169,20,17,97,63,59,1,19,193,10,192,2,68,62,114,219,182,208,13,151,239,
++	60,126,4,96,42,69,68,216,223,70,128,64,172,0,38,54,11,210,16,54,80,13,151,239,60,190,52,57,17,129,82,211,
++	67,77,126,113,219,70,80,13,151,239,60,254,68,92,19,21,17,165,3,12,126,113,219,118,240,12,151,239,60,62,213,0,
++	17,230,23,183,109,1,199,35,253,12,128,52,0,0,0,0,97,32,0,0,191,4,0,0,19,4,166,16,11,4,0,0,
++	58,0,0,0,4,204,0,148,93,41,21,83,17,6,148,91,25,213,64,33,21,185,64,9,34,148,185,64,249,15,20,186,
++	64,193,11,20,232,64,65,14,148,67,201,149,76,217,20,70,193,148,6,137,53,48,2,64,71,9,144,49,70,0,130,32,
++	136,255,194,24,1,8,130,32,8,10,99,4,32,8,222,187,24,140,17,176,230,155,227,213,24,1,8,130,32,8,6,99,
++	4,170,205,207,52,30,140,17,128,32,8,146,96,48,70,0,130,32,8,255,194,24,1,8,130,32,255,141,17,132,38,28,
++	242,221,24,129,138,215,167,232,141,17,188,52,188,190,222,24,1,138,230,249,248,140,17,168,120,125,170,221,24,193,59,147,
++	38,206,141,17,128,32,8,170,96,48,70,240,159,230,28,130,193,24,1,8,130,32,250,141,17,128,32,8,210,224,48,70,
++	80,166,50,25,123,99,4,42,94,159,186,47,140,17,240,98,47,166,96,48,70,0,130,32,136,130,193,24,1,8,130,32,
++	252,141,17,128,32,8,226,223,8,0,0,0,35,6,9,0,130,96,80,6,175,48,6,127,144,10,170,192,141,24,36,0,
++	8,130,65,25,192,2,25,128,194,43,188,66,55,98,144,0,32,8,6,101,16,11,101,16,10,172,192,10,222,136,65,2,
++	128,32,24,148,129,44,152,65,40,180,66,43,124,35,6,9,0,130,96,128,128,195,42,200,130,43,140,66,30,140,24,36,
++	0,8,130,1,18,14,172,48,11,175,0,6,122,48,98,144,0,32,8,6,136,56,180,2,44,192,66,41,236,193,136,65,
++	2,128,32,24,32,227,224,10,177,16,11,98,192,7,35,6,7,0,130,96,160,245,2,31,20,181,48,154,16,0,163,9,
++	66,96,194,33,31,19,14,249,156,0,208,9,0,157,1,208,25,0,149,240,7,80,2,40,192,136,193,1,128,32,24,68,
++	236,96,10,70,47,140,24,28,0,8,130,65,212,14,167,96,248,194,136,193,1,128,32,24,68,238,112,10,2,49,98,112,
++	0,32,8,6,209,59,160,130,64,140,24,52,0,8,130,193,19,15,168,80,133,131,16,176,2,43,176,2,43,140,38,4,
++	192,112,68,160,41,223,44,67,32,4,87,24,118,133,97,38,124,240,49,1,12,224,99,66,69,31,19,42,250,140,24,28,
++	0,8,130,129,86,15,180,208,185,195,104,66,0,140,38,8,130,9,133,124,76,40,228,51,154,80,4,163,9,198,96,132,
++	0,31,35,4,248,140,24,28,0,8,130,129,230,15,189,96,6,243,48,154,16,4,163,9,2,96,84,16,159,17,131,3,
++	0,65,48,184,70,130,23,2,82,48,34,160,143,5,136,124,70,19,14,193,132,128,62,70,40,242,25,77,80,6,19,2,
++	250,204,18,8,3,21,6,18,176,3,48,80,97,16,129,59,0,3,21,134,20,192,3,48,80,33,6,106,17,160,5,48,
++	203,48,148,66,48,98,208,0,32,8,6,207,76,168,195,29,140,4,27,172,129,59,184,131,59,184,195,104,66,0,140,24,
++	28,0,8,130,129,6,19,239,128,7,191,48,154,16,0,195,17,193,31,16,223,44,195,66,4,163,9,67,112,3,64,39,
++	0,84,194,59,64,9,240,0,103,7,134,157,29,24,102,2,42,192,199,132,84,128,143,9,126,64,31,19,252,128,62,38,
++	52,242,49,129,145,143,9,190,0,31,19,126,1,62,35,6,6,0,130,96,80,145,133,59,8,35,6,6,0,130,96,80,
++	149,197,59,8,39,0,116,2,64,179,4,197,64,133,97,22,68,119,12,84,24,102,65,116,199,64,5,32,34,68,24,28,
++	179,4,198,64,133,97,20,151,49,80,97,24,197,101,12,84,0,40,82,92,70,5,8,84,129,192,136,193,1,128,32,24,
++	68,114,193,18,194,88,140,24,28,0,8,130,65,52,23,45,33,144,197,136,193,1,128,32,24,68,116,209,18,130,54,98,
++	112,0,32,8,6,81,93,184,132,160,141,24,52,0,8,130,193,115,23,46,193,11,103,33,4,50,33,19,50,33,19,163,
++	9,193,48,98,112,0,32,8,6,87,93,176,196,18,140,24,28,0,8,130,193,101,23,47,177,8,182,188,5,8,134,27,
++	130,179,0,131,89,134,195,8,12,138,11,16,12,55,4,105,1,6,179,12,72,17,88,97,192,199,130,116,144,143,29,72,
++	124,134,35,130,124,16,190,89,134,37,9,78,51,236,52,195,76,112,7,248,152,240,14,240,49,33,14,232,99,2,28,208,
++	199,4,115,144,143,9,230,32,159,19,0,58,1,160,17,131,3,0,65,48,136,88,195,44,132,190,24,49,56,0,16,4,
++	131,168,53,206,66,240,139,17,131,3,0,65,48,136,92,227,44,4,114,24,49,56,0,16,4,131,232,53,208,66,32,7,
++	115,82,2,62,230,168,4,124,76,232,3,250,152,192,7,244,49,65,30,228,99,130,60,200,231,4,128,78,0,104,196,224,
++	0,64,16,12,34,220,144,11,33,53,70,12,14,0,4,193,32,202,141,185,16,84,99,196,224,0,64,16,12,34,221,152,
++	11,1,30,70,12,14,0,4,193,32,218,13,186,16,224,97,196,160,1,64,16,12,158,222,160,139,144,104,13,167,193,11,
++	188,192,11,188,24,77,8,128,17,131,6,0,65,48,120,126,195,46,70,226,53,136,71,47,244,66,47,244,98,52,33,0,
++	70,12,26,0,4,193,224,9,15,188,40,137,216,144,10,190,224,11,190,224,139,209,132,0,24,49,104,0,16,4,131,103,
++	60,244,226,36,102,3,57,252,194,47,252,194,47,70,19,2,96,196,224,0,64,16,12,174,240,192,139,33,24,49,56,0,
++	16,4,131,75,60,242,2,49,70,12,14,0,4,193,224,26,15,189,8,132,225,136,224,37,148,111,150,65,89,130,18,9,
++	45,74,36,180,56,193,176,19,12,43,201,139,146,188,24,49,56,0,16,4,131,200,61,80,67,24,143,17,131,3,0,65,
++	48,136,222,35,53,4,242,56,193,176,19,12,51,68,160,143,33,2,125,44,154,226,99,67,32,31,11,42,248,24,166,197,
++	199,140,64,62,22,112,240,49,34,136,143,5,136,124,44,29,134,248,88,32,196,103,196,192,0,64,16,12,42,254,128,143,
++	96,196,224,0,64,16,12,180,253,208,141,177,128,143,209,132,0,48,119,8,226,51,98,96,0,32,8,6,21,136,208,71,
++	96,129,94,200,103,56,194,8,136,111,150,96,25,40,17,3,65,129,153,1,102,16,152,73,6,74,12,151,80,124,101,112,
++	9,196,37,146,89,134,82,96,132,209,4,179,16,46,0,104,196,224,0,64,16,12,162,20,25,143,192,63,42,32,11,24,
++	49,56,0,16,4,131,104,69,202,35,224,143,17,131,3,0,65,48,136,88,164,60,2,177,24,49,104,0,16,4,131,199,
++	69,202,67,46,252,35,240,137,244,72,143,244,72,143,209,132,0,24,142,8,238,66,249,102,25,26,39,56,194,176,19,11,
++	195,76,224,11,248,152,208,23,240,49,65,46,232,99,130,92,208,103,196,224,0,64,16,12,52,25,137,15,189,88,145,209,
++	132,0,24,77,16,4,19,10,249,152,80,200,103,52,161,8,70,19,140,193,8,1,62,70,8,240,25,49,56,0,16,4,
++	3,109,71,244,99,52,96,100,52,33,8,70,19,4,192,168,32,62,35,6,7,0,130,96,112,129,73,126,4,225,97,68,
++	64,31,11,16,249,140,38,28,130,9,1,125,140,80,228,51,154,160,12,38,4,244,153,37,112,6,42,12,164,49,27,102,
++	160,194,32,26,180,97,6,42,12,169,81,27,102,160,194,112,155,134,109,152,74,13,51,136,17,131,3,0,65,48,136,224,
++	68,69,130,48,25,49,56,0,16,4,131,40,78,84,36,56,141,17,131,6,0,65,48,120,230,68,69,110,99,76,130,209,
++	112,17,23,113,17,23,25,77,8,128,225,136,128,55,148,111,150,225,129,130,35,12,187,211,48,204,132,240,128,143,9,226,
++	1,31,19,110,131,62,38,220,6,125,70,12,14,0,4,193,64,187,19,27,249,13,56,25,77,8,128,209,4,65,48,161,
++	144,143,9,133,124,70,19,138,96,52,193,24,140,16,224,99,132,0,159,17,131,3,0,65,48,208,64,229,71,208,163,78,
++	70,19,130,96,52,65,0,140,10,226,51,98,112,0,32,8,6,87,169,248,72,96,34,70,4,244,177,0,145,207,104,194,
++	33,152,16,208,199,8,69,62,163,9,202,96,66,64,159,89,2,104,160,194,64,30,248,113,6,42,12,226,145,31,103,160,
++	194,144,30,250,113,6,42,196,192,141,30,54,114,102,25,34,41,48,129,52,226,51,98,96,0,32,8,6,213,172,156,74,
++	48,75,32,13,84,24,66,68,70,208,112,68,26,252,135,240,217,26,160,70,124,102,25,38,74,24,49,48,0,16,4,131,
++	234,86,86,37,152,37,160,6,42,12,97,98,35,105,196,224,0,64,16,12,46,92,121,147,34,48,214,144,17,249,88,112,
++	34,240,25,142,24,2,225,27,142,40,146,226,179,58,144,141,248,88,29,200,70,124,140,54,164,248,24,109,72,241,49,218,
++	144,226,51,221,80,12,198,116,67,49,28,211,13,207,128,212,47,132,8,140,24,28,0,8,130,65,148,46,163,18,232,202,
++	136,193,1,128,32,24,68,234,50,42,193,127,140,24,52,0,8,130,193,195,46,163,2,35,188,210,31,193,169,156,202,169,
++	156,202,104,66,0,12,71,4,53,162,124,179,12,149,21,28,136,24,118,133,97,38,232,8,124,76,216,17,248,152,0,35,
++	244,49,1,70,232,51,98,112,0,32,8,6,26,188,188,10,142,164,203,104,66,0,140,38,8,130,9,133,124,76,40,228,
++	51,154,80,4,163,9,198,96,132,0,31,35,4,248,140,24,28,0,8,130,129,150,47,184,18,38,238,50,154,16,4,163,
++	9,2,96,84,16,159,17,131,3,0,65,48,184,252,229,86,130,63,49,34,160,143,5,136,124,70,19,14,193,132,128,62,
++	70,40,242,25,77,80,6,19,2,250,204,18,88,3,21,6,82,137,19,53,80,97,16,21,57,81,3,21,134,84,153,19,
++	53,80,97,168,83,133,78,84,153,9,73,196,136,193,1,128,32,24,68,46,131,46,193,191,140,24,28,0,8,130,65,244,
++	50,232,18,144,201,136,65,3,128,32,24,60,49,131,46,117,18,50,98,18,176,11,187,176,11,187,140,38,4,192,112,68,
++	160,39,202,55,203,112,97,193,149,137,97,87,24,102,194,159,192,199,4,80,129,143,9,117,66,31,19,234,132,62,35,6,
++	7,0,130,96,160,213,12,189,244,137,203,140,38,4,192,104,130,32,152,80,200,199,132,66,62,163,9,69,48,154,96,12,
++	70,8,240,49,66,128,207,136,193,1,128,32,24,104,62,211,47,166,50,51,163,9,65,48,154,32,0,70,5,241,25,49,
++	56,0,16,4,131,107,108,248,37,32,23,35,2,250,88,128,200,103,52,225,16,76,8,232,99,132,34,159,209,4,101,48,
++	33,160,207,44,1,54,80,97,32,23,91,89,3,21,6,113,185,149,53,80,97,72,23,92,89,3,21,98,160,94,23,122,
++	89,179,12,153,22,152,32,38,241,25,49,48,0,16,4,131,42,110,202,38,152,37,208,6,42,12,33,3,47,108,56,34,
++	13,122,69,248,108,13,204,36,62,179,12,27,39,140,24,24,0,8,130,65,85,55,105,19,204,18,112,3,21,134,176,161,
++	151,54,98,112,0,32,8,6,151,221,180,76,17,12,71,4,189,32,124,213,11,193,14,71,16,72,241,25,29,188,73,124,
++	140,14,222,36,62,22,39,81,124,44,78,162,248,88,156,68,241,153,110,40,6,99,186,161,24,142,233,6,103,64,44,248,
++	5,249,216,240,11,242,49,33,136,143,25,225,32,31,43,200,65,62,38,4,241,49,196,28,228,99,138,57,200,199,132,32,
++	62,35,6,11,0,130,96,48,181,78,217,28,68,112,16,193,112,68,64,50,194,55,98,176,0,32,8,6,211,235,156,141,
++	168,132,10,168,136,74,168,128,202,136,129,1,128,32,24,84,175,163,51,193,44,67,231,13,35,6,6,0,130,96,80,193,
++	206,206,16,22,48,242,49,65,145,143,13,136,124,102,9,62,67,149,66,62,118,51,65,124,44,85,14,249,88,206,4,241,
++	49,85,73,228,99,59,19,196,103,150,224,27,168,48,164,78,241,6,42,12,169,67,188,129,10,67,234,12,111,196,96,1,
++	64,16,12,38,223,177,155,65,8,98,5,86,94,101,56,34,64,25,225,179,176,41,226,99,98,83,196,199,198,166,136,207,
++	116,195,128,16,211,13,3,82,76,55,12,136,49,98,112,0,32,8,6,218,248,136,206,202,228,206,104,66,32,88,174,244,
++	140,124,44,152,25,248,76,55,160,13,205,192,129,5,130,124,44,40,228,99,129,34,31,19,20,249,216,160,200,199,192,96,
++	103,228,99,69,32,31,11,202,69,62,38,148,139,124,108,40,23,249,24,186,12,241,177,32,129,143,165,11,17,31,11,20,
++	248,152,186,20,241,177,96,129,207,136,193,1,128,32,24,104,248,115,59,96,195,62,163,9,1,48,154,32,4,163,9,131,
++	48,98,176,0,32,8,6,211,255,220,78,114,20,131,16,140,38,20,131,5,2,124,70,12,14,0,4,193,64,251,31,223,
++	57,155,247,25,77,8,128,209,4,33,24,77,24,132,17,131,5,0,65,48,152,76,200,119,32,135,25,132,96,52,161,24,
++	44,16,224,51,98,112,0,32,8,6,154,9,149,143,219,224,207,104,66,0,140,38,8,193,104,194,32,140,24,44,0,8,
++	130,193,212,66,229,115,85,211,32,4,163,9,197,96,129,0,159,17,131,5,0,65,48,152,96,8,125,140,130,48,10,98,
++	196,192,0,64,16,12,42,24,218,157,192,2,68,62,38,32,242,177,1,145,207,136,193,2,128,32,24,76,53,212,62,114,
++	16,7,112,48,8,193,104,2,28,12,134,50,171,35,31,11,68,7,62,70,176,142,124,70,12,12,0,4,193,160,202,33,
++	243,9,44,200,29,249,24,238,4,241,177,163,144,143,17,132,124,44,16,228,99,1,33,159,209,132,208,25,46,0,104,184,
++	33,200,33,51,24,77,240,131,96,56,34,112,29,225,171,33,208,89,134,51,0,131,96,196,192,0,64,16,12,184,49,218,
++	31,253,25,49,136,0,16,4,3,111,140,244,39,128,29,29,202,159,51,0,131,44,118,98,39,118,100,7,125,70,12,12,
++	0,4,193,96,12,192,8,127,130,17,3,3,0,65,48,224,196,8,127,132,225,134,0,140,192,96,150,33,12,196,32,24,
++	49,48,0,16,4,3,142,140,242,135,24,110,8,196,8,12,46,0,98,196,192,0,64,16,12,192,0,141,246,231,152,37,
++	16,131,129,10,67,8,3,241,3,131,129,10,192,8,3,82,12,192,96,56,66,208,29,230,155,101,48,131,49,8,134,27,
++	4,50,10,131,225,6,98,90,42,16,118,150,193,12,200,32,24,49,48,0,16,4,3,46,142,82,8,133,70,12,34,0,
++	4,193,192,139,35,20,10,124,7,141,78,168,14,220,224,12,172,223,249,29,240,177,159,17,3,3,0,65,48,24,3,55,
++	50,161,96,196,192,0,64,16,12,56,56,50,33,97,184,33,112,35,48,152,101,40,3,51,8,70,12,12,0,4,193,128,
++	147,163,19,34,134,27,2,56,2,131,11,128,24,49,48,0,16,4,3,48,176,163,20,58,102,9,204,96,160,4,208,198,
++	64,19,3,162,12,124,49,32,131,129,18,195,27,3,79,12,136,50,0,193,128,12,134,27,132,56,10,131,11,128,152,37,
++	56,131,129,10,192,28,131,79,48,131,129,10,3,5,131,15,49,131,225,136,128,125,134,111,186,193,125,218,39,24,49,56,
++	0,16,4,131,107,148,120,104,112,159,89,6,52,168,3,48,56,244,1,232,208,7,160,18,234,72,75,208,163,171,64,134,
++	180,130,97,119,48,200,146,31,5,20,0,99,184,129,13,64,201,12,102,25,210,128,14,130,89,2,53,24,168,0,218,65,
++	14,184,52,24,168,48,218,65,14,176,52,24,168,48,218,65,14,176,52,24,168,0,218,65,14,80,50,72,131,10,68,233,
++	44,56,64,112,129,97,22,132,16,124,172,14,76,233,4,23,24,102,67,64,159,17,3,3,0,65,48,168,114,41,140,130,
++	17,131,3,0,65,48,208,112,233,142,64,200,149,70,19,130,192,130,65,62,150,192,144,124,70,12,12,0,4,193,160,242,
++	165,51,10,108,8,228,51,98,96,0,32,8,6,21,56,157,209,96,65,33,159,17,131,5,0,65,48,152,198,105,143,134,
++	160,133,134,160,133,70,12,12,0,4,193,160,26,39,55,10,44,40,228,99,2,33,159,17,3,3,0,65,48,224,198,105,
++	143,244,104,196,32,2,64,16,12,188,113,210,163,0,134,116,41,143,206,1,28,114,33,134,6,129,64,163,17,3,3,0,
++	65,48,24,3,112,194,163,96,196,192,0,64,16,12,56,113,194,35,97,184,33,0,39,48,152,101,88,3,54,8,70,12,
++	12,0,4,193,128,35,167,60,34,134,27,2,113,2,131,11,128,24,49,48,0,16,4,3,48,64,167,61,58,102,9,216,
++	96,160,194,16,214,64,28,3,53,24,168,0,140,53,32,205,64,13,134,35,4,29,98,190,89,6,56,104,131,96,184,65,
++	32,167,48,24,110,32,102,97,169,64,216,89,6,56,112,131,96,196,192,0,64,16,12,184,120,74,37,84,26,49,136,0,
++	16,4,3,47,158,80,41,240,33,116,58,165,122,112,135,115,176,133,8,146,236,104,196,192,0,64,16,12,198,192,157,76,
++	41,24,49,48,0,16,4,3,14,158,76,73,24,110,8,220,9,12,102,25,222,0,14,130,17,3,3,0,65,48,224,228,
++	233,148,136,225,134,0,158,192,224,2,32,70,12,12,0,4,193,0,12,236,41,149,142,89,2,56,24,40,1,180,54,208,
++	216,128,120,3,223,12,220,96,160,196,240,218,192,99,3,226,13,64,50,112,131,225,136,0,141,152,111,150,65,14,226,32,
++	48,56,80,35,248,216,0,7,240,169,98,14,118,184,33,168,167,48,184,0,136,89,2,57,24,168,0,132,56,96,7,56,
++	24,168,48,152,56,96,7,56,24,168,48,152,56,96,7,56,48,59,240,39,24,12,55,4,231,0,6,179,12,115,160,6,
++	193,44,1,29,12,84,0,50,129,6,202,28,12,84,24,46,129,6,202,28,12,84,24,46,129,6,202,28,220,58,24,102,
++	67,64,159,89,130,58,24,168,0,20,58,224,137,51,24,168,48,8,58,192,137,51,24,168,48,24,58,208,137,51,24,168,
++	48,24,58,208,137,51,24,142,16,248,72,248,76,24,232,51,221,16,248,145,48,220,80,252,81,51,220,128,164,84,24,84,
++	32,236,44,195,31,216,65,48,98,96,0,32,8,6,21,78,177,20,73,12,71,4,171,68,124,179,12,119,240,7,193,136,
++	193,1,128,32,24,104,56,117,79,160,228,82,163,9,1,96,129,75,192,103,196,192,0,64,16,12,56,157,146,167,120,26,
++	49,136,0,16,4,3,79,167,226,41,56,165,152,130,39,159,184,9,1,149,80,9,149,194,233,151,70,12,12,0,4,193,
++	96,12,110,234,157,130,17,3,3,0,65,48,224,114,234,157,132,225,134,224,166,192,96,150,1,15,242,32,24,49,48,0,
++	16,4,3,110,167,224,137,24,110,8,114,10,12,70,12,12,0,4,193,0,12,124,42,158,140,89,130,60,24,168,48,4,
++	60,112,205,224,14,6,42,196,192,192,3,218,12,238,224,2,32,134,35,134,88,98,190,225,6,66,150,150,34,130,173,33,
++	216,89,134,62,208,131,96,196,192,0,64,16,12,56,180,2,169,127,26,49,136,0,16,4,3,15,173,254,41,168,165,159,
++	242,39,182,40,11,200,150,108,201,150,222,169,157,70,12,12,0,4,193,96,12,202,170,159,130,17,3,3,0,65,48,224,
++	206,170,159,132,225,134,160,172,192,96,150,97,15,248,32,24,49,48,0,16,4,3,46,173,252,137,24,110,8,206,10,12,
++	70,12,12,0,4,193,0,12,216,234,159,140,89,2,62,24,168,48,132,61,80,207,64,15,6,42,196,192,216,3,248,12,
++	244,224,2,32,102,9,250,96,160,2,16,248,192,203,131,129,10,3,225,3,50,200,131,225,6,65,173,194,96,184,65,16,
++	39,166,132,96,103,25,254,192,15,130,17,131,3,0,65,48,208,240,234,166,192,201,173,70,19,2,192,2,35,62,35,6,
++	7,0,130,96,112,241,85,77,165,65,48,75,240,7,3,37,6,45,212,1,45,244,129,224,7,180,96,7,195,13,113,32,
++	87,96,48,203,0,10,161,16,152,16,79,240,177,32,158,228,51,98,96,0,32,8,6,149,104,189,84,96,129,72,201,199,
++	66,42,136,143,13,131,124,44,16,228,99,242,20,196,103,150,32,20,6,42,12,1,20,204,51,248,131,89,134,81,16,5,
++	197,234,2,159,224,99,1,62,201,103,196,192,0,64,16,12,170,213,194,169,192,130,149,146,143,169,84,16,31,27,6,249,
++	88,32,200,103,150,128,20,70,12,12,0,4,193,160,130,45,210,226,11,11,252,73,62,35,6,6,0,130,96,80,201,214,
++	79,5,22,200,148,124,44,166,130,248,216,48,200,199,2,65,62,179,4,164,48,80,97,64,162,32,140,130,5,59,5,31,
++	11,34,249,88,80,82,240,177,128,21,228,99,39,21,196,103,150,160,20,6,58,12,185,91,4,82,128,209,64,24,49,72,
++	0,16,4,3,69,188,104,43,182,98,203,180,80,106,196,32,1,64,16,12,20,241,162,173,216,138,45,177,66,169,17,131,
++	4,0,65,48,80,196,139,182,98,43,182,74,11,165,70,12,18,0,4,193,64,17,47,218,138,173,216,66,173,0,3,98,
++	0,0,0,0,2,0,0,0,91,134,31,10,254,0,0,0,0,0,0,0,0,0,0,0,
 +};
 +static constexpr unsigned char s_rayshadow_light[] = {
 +	68,88,66,67,71,217,250,41,11,33,27,58,158,84,168,225,62,213,5,97,1,0,0,0,208,55,0,0,7,0,0,0,
@@ -7198,7 +7872,7 @@ index 0000000..31c940b
 +	48,215,96,92,131,113,13,118,53,8,16,0,0,0,0,0,
 +};
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
-index 98483f2..e8e058b 100644
+index 98483f2..1e9c3f2 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
 @@ -2,7 +2,24 @@
@@ -7226,7 +7900,7 @@ index 98483f2..e8e058b 100644
  #include "GS/GSGL.h"
  #include "GS/GSPerfMon.h"
  #include "GS/GSUtil.h"
-@@ -15,88 +32,3470 @@
+@@ -15,88 +32,3526 @@
  using PS_ATST  = GSShader::PS_ATST;
  using PS_AFAIL = GSShader::PS_AFAIL;
  
@@ -7394,6 +8068,7 @@ index 98483f2..e8e058b 100644
 +		u8 trigger = 0; // what the picture was lit at (the switch tester's history): 1 a sprite reading the picture, 2 a sprite, 3 triangles
 +	} s_ao;
 +	float s_fog_clear = 0.0f, s_fog_full = 0.0f; // 1 / the distance the fog begins at, and 1 / that where nothing is seen through it; 0: not known
++	GSPictureNote s_note, s_note_last; // GSLastPicture
 +	u32 s_solid_last = 0; // a whole picture's solid triangles, from the last one
 +	u32 s_scene_fog = 0; // the scene's fog colour, kept from frame to frame, as the effects use it (it fades, see SceneConstants)
 +	u32 s_frame_fog = 0, s_frame_fog_draws = 0; // this frame's (the fogged draws' most common colour)
@@ -8810,6 +9485,7 @@ index 98483f2..e8e058b 100644
 +		float axes[9] = {};
 +		std::vector<float> triangles;
 +		std::unordered_multimap<u64, u32> index; // by a triangle's middle, to four units
++		u32 version = 0; // another one with every change
 +		std::unordered_map<u64, std::vector<u32>> over; // by the squares of 64 units across the sunlight that a triangle lies over
 +	} s_place;
 +	u64 PlaceSquare(int u, int v) { return static_cast<u64>(static_cast<u32>(u)) << 32 | static_cast<u32>(v); }
@@ -8833,8 +9509,11 @@ index 98483f2..e8e058b 100644
 +		std::vector<KnownTriangle> known;
 +		std::unordered_multimap<u64, u32> index; // by a triangle's middle, to four units
 +		std::vector<float> all;                  // what there is for this frame: drawn, and known but not drawn
-+		std::vector<float> fresh;                // the same for the card (rays), taken when it changes
-+		bool newer = false;                      // fresh has not gone to the card yet
++		// for the card (rays), taken when it changes: what is not of the place, and the place, which stays from picture to picture
++		std::vector<float> fresh, fresh_place;
++		bool newer = false, newer_place = false; // not gone to the card yet
++		bool ready = false;                      // there is something
++		u32 place_version = 0;                   // PlaceStore::version of fresh_place (0: none)
 +		u32 frame = 0;
 +		int mission = -1;
 +		size_t extra = 0; // how many of all are not drawn
@@ -8878,6 +9557,7 @@ index 98483f2..e8e058b 100644
 +		if (now != p.source || std::memcmp(p.axes, world, sizeof(p.axes)) != 0)
 +		{
 +			p.source = now;
++			p.version++;
 +			std::memcpy(p.axes, world, sizeof(p.axes));
 +			p.triangles.clear();
 +			p.index.clear();
@@ -9111,6 +9791,7 @@ index 98483f2..e8e058b 100644
 +					k.all.insert(k.all.end(), t.begin() + i, t.begin() + i + 9);
 +			}
 +		}
++		const size_t place_part = k.all.size();
 +		constexpr u32 kForget = 300; // the game's frames: ten seconds
 +		const size_t kMost = whole_place ? 40000 : 400000;
 +		for (size_t i = 0; i + 9 <= tris.size(); i += 9)
@@ -9249,8 +9930,15 @@ index 98483f2..e8e058b 100644
 +		}
 +		if (for_rays)
 +		{
-+			k.fresh = k.all;
++			k.fresh.assign(k.all.begin() + static_cast<ptrdiff_t>(place_part), k.all.end());
 +			k.newer = true;
++			if (const u32 version = whole_place ? s_place.version : 0; version != k.place_version || !k.ready)
++			{
++				k.place_version = version;
++				k.fresh_place = version ? s_place.triangles : std::vector<float>();
++				k.newer_place = true;
++			}
++			k.ready = true;
 +		}
 +		k.of_place = of_place;
 +		k.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
@@ -9266,7 +9954,7 @@ index 98483f2..e8e058b 100644
 +	{
 +		if (s_shadow.job.valid())
 +			s_shadow.job.wait();
-+		s_known.newer = !s_known.fresh.empty();
++		s_known.newer = s_known.newer_place = s_known.ready;
 +	}
 +
 +	// Starts drawing this frame's triangles into the map (after the map was uploaded for this frame).
@@ -9754,7 +10442,7 @@ index 98483f2..e8e058b 100644
 +		std::memcpy(effects, constants, sizeof(effects));
 +		// the surface's mirror by rays takes the place of the one worked out on the screen and of the picture of the surroundings
 +		const bool ray_mirror = sw.ray_mirror && sw.reflections > 0.0f && shadow_map && under && lit && sw.debug == 0 && g_gs_device->HasRays() &&
-+		                        (s_shadow.busy || !s_known.fresh.empty());
++		                        (s_shadow.busy || s_known.ready);
 +		if (ray_mirror)
 +		{
 +			effects[29] = std::floor(effects[29]);
@@ -9853,7 +10541,8 @@ index 98483f2..e8e058b 100644
 +		}
 +
 +		// the effects' size: half the picture each way when it is large (PS2_LIGHT_HALF)
-+		const bool half = sw.half >= 0 ? sw.half != 0 : scale >= 3.0f;
++		// (from 2.9 times the PS2's: 5x with FSR's balanced step is drawn at 2.94, and cost more than 5x with quality at 3.33)
++		const bool half = sw.half >= 0 ? sw.half != 0 : scale >= 2.9f;
 +		const GSVector2i fx_size = half ? GSVector2i(std::max(size.x / 2, 1), std::max(size.y / 2, 1)) : size;
 +
 +		if (shadow_map && colour && lit)
@@ -9893,7 +10582,8 @@ index 98483f2..e8e058b 100644
 +			{
 +				// worked out only for the pixels the effects read when they are smaller than the picture (then spread into the copy's
 +				// alpha): the shadows' reads of the map are the dearest part of the lighting at a high resolution
-+				GSTexture* shade = fx_size != size ? g_gs_device->CreateRenderTarget(fx_size.x, fx_size.y, GSTexture::Format::Color, false) : nullptr;
++				const bool may_rays = sw.ray_shadows > 0 && g_gs_device->HasRays(); // (those are smoothed on the way into the copy)
++				GSTexture* shade = fx_size != size || may_rays ? g_gs_device->CreateRenderTarget(fx_size.x, fx_size.y, GSTexture::Format::Color, false) : nullptr;
 +				GSTexture* target = shade ? shade : colour;
 +				// the neighbours that give each point's slope: half a pixel of the game's apart
 +				const float step = std::clamp(std::round(scale * 0.5f), 1.0f, 4.0f);
@@ -9901,14 +10591,24 @@ index 98483f2..e8e058b 100644
 +				map_constants(m, c);
 +				c[29] = step;
 +				// by rays when asked for and possible, else from the map
-+				if ((sw.ray_shadows > 0 || sw.ray_lights > 0 || sw.ray_mirror) && g_gs_device->HasRays() && (s_shadow.busy || !s_known.fresh.empty()))
++				if ((sw.ray_shadows > 0 || sw.ray_lights > 0 || sw.ray_mirror) && g_gs_device->HasRays() && (s_shadow.busy || s_known.ready))
 +				{
 +					const bool mine = s_shadow.player_ok && !s_shadow.player_tris.empty() && s_shadow.frame == s_scene.picture;
 +					const bool newer = !s_shadow.busy && s_known.newer; // while the next is being put together, the card's own
-+					rays = g_gs_device->SetRayScene(newer ? s_known.fresh.data() : nullptr, newer ? static_cast<u32>(s_known.fresh.size() / 9) : 0,
++					const bool newer_place = !s_shadow.busy && s_known.newer_place;
++					static const float none = 0.0f; // (an empty list's data may be null, which means "as it was")
++					rays = g_gs_device->SetRayScene(newer_place ? (s_known.fresh_place.empty() ? &none : s_known.fresh_place.data()) : nullptr,
++						newer_place ? static_cast<u32>(s_known.fresh_place.size() / 9) : 0, newer ? (s_known.fresh.empty() ? &none : s_known.fresh.data()) : nullptr,
++						newer ? static_cast<u32>(s_known.fresh.size() / 9) : 0,
 +						mine ? s_shadow.player_tris.data() : nullptr, mine ? static_cast<u32>(s_shadow.player_tris.size() / 9) : 0);
++					s_note.flags |= (rays ? GSPictureNote::kRays : GSPictureNote::kNoRays) | (newer ? GSPictureNote::kNewScene : 0u) |
++					                (s_shadow.busy ? GSPictureNote::kBusy : 0u) | (mine ? GSPictureNote::kMine : 0u);
++					if (!s_shadow.busy)
++						s_note.others = static_cast<u32>(s_known.fresh.size() / 9);
 +					if (rays && newer)
 +						s_known.newer = false;
++					if (rays && newer_place)
++						s_known.newer_place = false;
 +					if (rays && sw.ray_shadows > 0)
 +					{
 +						float q[32] = {};
@@ -9924,7 +10624,19 @@ index 98483f2..e8e058b 100644
 +						q[25] = 0.04f * sw.shadow_softness;
 +						q[26] = 0.5f;
 +						q[27] = 4.5f;
-+						g_gs_device->DoRayShadow(depth, target, q);
++						// for every second pixel first, then the edges of the shadows (from 2x on; PS2_RAY_COARSE=0: every pixel, to compare)
++						static const bool plain = [] { const char* t = std::getenv("PS2_RAY_COARSE"); return t && std::strcmp(t, "0") == 0; }();
++						GSTexture* coarse = !plain && scale >= 2.0f && target->GetSize() == dsize ?
++							g_gs_device->CreateRenderTarget(std::max(dsize.x / 2, 1), std::max(dsize.y / 2, 1), GSTexture::Format::Color, false) : nullptr;
++						if (coarse)
++						{
++							g_gs_device->DoRayShadow(depth, nullptr, coarse, q);
++							q[28] = static_cast<float>(coarse->GetWidth());
++							q[29] = static_cast<float>(coarse->GetHeight());
++						}
++						g_gs_device->DoRayShadow(depth, coarse, target, q);
++						if (coarse)
++							g_gs_device->Recycle(coarse);
 +					}
 +				}
 +				const bool by_rays = rays && sw.ray_shadows > 0;
@@ -9964,7 +10676,14 @@ index 98483f2..e8e058b 100644
 +				if (shade)
 +				{
 +					float f[32] = {static_cast<float>(fx_size.x), static_cast<float>(fx_size.y)};
-+					g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowFill, shade, nullptr, colour, f);
++					if (by_rays)
++					{
++						f[2] = 1.0f;
++						f[3] = effects[6];
++						f[4] = static_cast<float>(depth->GetWidth());
++						f[5] = static_cast<float>(depth->GetHeight());
++					}
++					g_gs_device->DoSceneLighting(GSDevice::SceneLightPass::ShadowFill, shade, by_rays ? depth : nullptr, colour, f);
 +					g_gs_device->Recycle(shade);
 +				}
 +				// now and then in the log: how long the map takes to draw and how long a frame waited for it, and what went up to the GPU
@@ -10082,7 +10801,7 @@ index 98483f2..e8e058b 100644
 +		const auto ray_target = [&]() {
 +			if (!by_rays)
 +			{
-+				const int part = scale >= 6.0f ? 3 : scale >= 3.0f ? 2 : 1;
++				const int part = scale >= 6.0f ? 3 : scale >= 2.3f ? 2 : 1; // (4x and 5x with FSR are drawn at 2.4 to 2.9)
 +				by_rays = g_gs_device->CreateRenderTarget(std::max(size.x / part, 1), std::max(size.y / part, 1), GSTexture::Format::Color, false);
 +				if (by_rays)
 +					g_gs_device->ClearRenderTarget(by_rays, 0xFF000000u);
@@ -10336,48 +11055,48 @@ index 98483f2..e8e058b 100644
 -	m_userhacks_tcoffset_x = std::max<s32>(GSConfig.UserHacks_TCOffsetX, 0) / -1000.0f;
 -	m_userhacks_tcoffset_y = std::max<s32>(GSConfig.UserHacks_TCOffsetY, 0) / -1000.0f;
 -	m_userhacks_tcoffset = m_userhacks_tcoffset_x < 0.0f || m_userhacks_tcoffset_y < 0.0f;
--}
- 
--GSRendererHW::~GSRendererHW()
++
 +} // namespace
 +
 +// at a picture's end
 +static void SceneSolid()
- {
--	g_texture_cache.reset();
++{
++	s_note.solid = s_ao.solid;
++	s_note.late = s_ao.solid_late;
++	s_note_last = std::exchange(s_note, {});
 +	if (s_ao.solid > 0)
 +		s_solid_last = s_ao.solid + s_ao.solid_late;
  }
  
--void GSRendererHW::Destroy()
+-GSRendererHW::~GSRendererHW()
 +int GSLiveSwitchNumber(const char* name)
  {
--	g_texture_cache->RemoveAll(true, true, true);
--	GSRenderer::Destroy();
+-	g_texture_cache.reset();
 +	const char* text = SwitchText(name);
 +	return text ? std::atoi(text) : 0;
  }
  
--void GSRendererHW::PurgeTextureCache(bool sources, bool targets, bool hash_cache)
+-void GSRendererHW::Destroy()
 +void GSSetWholePicture(bool whole)
  {
--	g_texture_cache->RemoveAll(sources, targets, hash_cache);
+-	g_texture_cache->RemoveAll(true, true, true);
+-	GSRenderer::Destroy();
 +	s_scene.whole = whole;
  }
  
--void GSRendererHW::ReadbackTextureCache()
+-void GSRendererHW::PurgeTextureCache(bool sources, bool targets, bool hash_cache)
 +void GSNextPicture()
  {
--	g_texture_cache->ReadbackAll();
+-	g_texture_cache->RemoveAll(sources, targets, hash_cache);
 +	SceneSolid();
 +	s_ao = {};
 +	s_scene.picture++;
  }
  
--GSTexture* GSRendererHW::LookupPaletteSource(u32 CBP, u32 CPSM, u32 CBW, GSVector2i& offset, float* scale, const GSVector2i& size)
+-void GSRendererHW::ReadbackTextureCache()
 +void GSSetSmoothClock(bool on, double vsyncs)
  {
--	return g_texture_cache->LookupPaletteSource(CBP, CPSM, CBW, offset, scale, size);
+-	g_texture_cache->ReadbackAll();
 +	s_smooth_clock = on;
 +	s_smooth_vsyncs = vsyncs;
 +	// the game's new picture is drawn first, then those that lead up to it: the count stays while the clock goes back for them. (Gone back
@@ -10385,6 +11104,13 @@ index 98483f2..e8e058b 100644
 +	// game, and a blast's black fog turned the sea into a menu, without its tint, for as long as the shots lasted)
 +	if (const u32 frame = static_cast<u32>(vsyncs); on && (frame > s_scene.frames || s_scene.frames - frame > 60))
 +		s_scene.frames = frame;
+ }
+ 
+-GSTexture* GSRendererHW::LookupPaletteSource(u32 CBP, u32 CPSM, u32 CBW, GSVector2i& offset, float* scale, const GSVector2i& size)
++GSPictureNote GSLastPicture()
+ {
+-	return g_texture_cache->LookupPaletteSource(CBP, CPSM, CBW, offset, scale, size);
++	return s_note_last;
  }
  
 -bool GSRendererHW::CanUpscale()
@@ -10735,15 +11461,18 @@ index 98483f2..e8e058b 100644
 +			s_scene.proj[0], s_scene.proj[5], s_scene.proj[11]);
 +	SceneSolid();
 +	s_ao = {};
-+	if (s_scene.age < 1000)
-+		s_scene.age++;
 +	if (!s_smooth_clock)
 +		s_scene.frames++;
++	// by the console's clock, not by the picture: at 160 a second one missing camera was too old within half a frame of the game
++	static u32 aged = 0;
++	if (s_scene.age < 1000 && aged != s_scene.frames)
++		s_scene.age++;
++	aged = s_scene.frames;
 +	s_scene.picture++;
  	if (GSConfig.LoadTextureReplacements)
  		GSTextureReplacements::ProcessAsyncLoadedTextures();
  
-@@ -167,7 +3566,7 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
+@@ -167,7 +3622,7 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
  	TEX0.TBW = curFramebuffer.FBW;
  	TEX0.PSM = curFramebuffer.PSM;
  
@@ -10752,7 +11481,7 @@ index 98483f2..e8e058b 100644
  	{
  		const u32 bp_adj = (TEX0.TBP0 < rt->m_TEX0.TBP0 && rt->UnwrappedEndBlock() > GS_MAX_BLOCKS) ? (TEX0.TBP0 + GS_MAX_BLOCKS) : TEX0.TBP0;
  		rt->Update();
-@@ -202,7 +3601,7 @@ GSTexture* GSRendererHW::GetFeedbackOutput(float& scale)
+@@ -202,7 +3657,7 @@ GSTexture* GSRendererHW::GetFeedbackOutput(float& scale)
  	TEX0.TBW = m_regs->EXTBUF.EXBW;
  	TEX0.PSM = PCRTCDisplays.PCRTCDisplays[index].PSM;
  
@@ -10761,7 +11490,7 @@ index 98483f2..e8e058b 100644
  	if (!rt)
  		return nullptr;
  
-@@ -1512,7 +4911,20 @@ void GSRendererHW::MergeSprite(GSTextureCache::Source* tex)
+@@ -1512,7 +4967,20 @@ void GSRendererHW::MergeSprite(GSTextureCache::Source* tex)
  
  float GSRendererHW::GetTextureScaleFactor()
  {
@@ -10783,14 +11512,26 @@ index 98483f2..e8e058b 100644
  }
  
  GSVector2i GSRendererHW::GetValidSize(const GSTextureCache::Source* tex, const bool is_shuffle)
-@@ -5130,6 +8542,213 @@ void GSRendererHW::Draw()
+@@ -5130,6 +8598,241 @@ void GSRendererHW::Draw()
  	//
  	const GSVector4i real_rect = m_r;
  
 +	if (!skip_draw && Switches().any())
 +	{
-+		const bool scene = rt && ds && !m_using_temp_z && m_vt.m_primclass == GS_TRIANGLE_CLASS && m_cached_ctx.TEST.ZTE &&
-+		                   m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL && !m_cached_ctx.ZBUF.ZMSK;
++		const bool deep = rt && ds && !m_using_temp_z && m_vt.m_primclass == GS_TRIANGLE_CLASS && m_cached_ctx.TEST.ZTE && m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL;
++		const bool scene = deep && !m_cached_ctx.ZBUF.ZMSK;
++		// looking straight up at the surface there is nothing solid in view, only what is drawn over the depth and not into it. The picture is
++		// known by that, too, so that it is lit where every other one is, at the game's first copy of it. (It was lit when all was drawn: the
++		// radar's disc, the only thing with a depth of its own by then, was shaded as a thing in the water, and flickered)
++		if (deep && !scene && !s_ao.done && !s_ao.lit && s_ao.draws == 0 && s_scene.age <= 2 && (s_ao.rt != rt || s_ao.ds != ds))
++		{
++			s_ao.rt = rt;
++			s_ao.ds = ds;
++			s_ao.ofx = static_cast<float>(m_context->XYOFFSET.OFX) / 16.0f;
++			s_ao.ofy = static_cast<float>(m_context->XYOFFSET.OFY) / 16.0f;
++		}
++		const bool open_copy = !s_ao.done && s_ao.draws == 0 && s_scene.age <= 2 && s_ao.rt && s_ao.ds && rt != s_ao.rt && src && src->m_from_target == s_ao.rt &&
++		                       m_vt.m_primclass == GS_SPRITE_CLASS;
 +		if (scene)
 +		{
 +			// light added to the picture (this game's beams from the surface, three that follow the player and leap ahead as it goes) shades
@@ -10860,7 +11601,7 @@ index 98483f2..e8e058b 100644
 +								   m_vt.m_primclass == GS_TRIANGLE_CLASS && PRIM->ABE && m_cached_ctx.ZBUF.ZMSK && m_cached_ctx.TEST.ZTE &&
 +								   m_cached_ctx.TEST.ZTST >= ZTST_GEQUAL && m_index->tail <= 12 && s_ao.solid * 2 >= s_solid_last && Switches().debug == 0 &&
 +								   Switches().lens <= 0.0f && g_texture_cache->HasTarget(s_ao.rt) && g_texture_cache->HasTarget(s_ao.ds);
-+				 card || (!s_ao.done && s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u) &&
++				 card || (!s_ao.done && (open_copy || s_ao.draws >= (s_scene.age <= 2 ? 1u : 20u)) &&
 +				 (!m_cached_ctx.TEST.ZTE || m_cached_ctx.TEST.ZTST == ZTST_ALWAYS) &&
 +				 ((rt && rt == s_ao.rt && (m_vt.m_primclass == GS_SPRITE_CLASS || m_vt.m_primclass == GS_TRIANGLE_CLASS)) ||
 +					 (src && src->m_from_target == s_ao.rt)) &&
@@ -10872,7 +11613,8 @@ index 98483f2..e8e058b 100644
 +			{
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +				if (trace)
-+					std::fprintf(stderr, "[light] lit at a draw: %s, depth test %s, from the picture %d\n",
++					std::fprintf(stderr, "[light] lit at a draw (after %u of the scene's, %u solid; %u triangles or sprites at %d,%d to %d,%d; camera's age %u, lit before %d): %s, depth test %s, from the picture %d\n",
++						s_ao.draws, s_ao.solid, m_index->tail, real_rect.x, real_rect.y, real_rect.z, real_rect.w, s_scene.age, lit_before,
 +						m_vt.m_primclass == GS_SPRITE_CLASS ? "sprite" : (m_vt.m_primclass == GS_TRIANGLE_CLASS ? "triangles" : "other"),
 +						!m_cached_ctx.TEST.ZTE ? "off" : (m_cached_ctx.TEST.ZTST == ZTST_ALWAYS ? "always" : (m_cached_ctx.TEST.ZTST == ZTST_GEQUAL ? "gequal" : "greater")),
 +						src && src->m_from_target == s_ao.rt ? 1 : 0);
@@ -10892,6 +11634,11 @@ index 98483f2..e8e058b 100644
 +			// the menus are 3D pictures too (the base's pipes and screens, the turning globe), with a camera and a sun of their own, but they
 +			// are no sea: the water's tint and the rest of the underwater light came and went there. A place under the sea is drawn with fog
 +			// of the water's colour, a menu's is black. Half a second without any (a cut, a picture with nothing far away) is not yet a menu
++			// (a picture with nothing solid in it says nothing about the place: it is where it was, however long one looks up)
++			if (open_copy && s_sea_seen != 0 && s_scene.frames - s_sea_seen <= 30)
++				s_sea_seen = s_scene.frames;
++			if (open_copy && s_scene.frames - s_shadow.last_start <= 30)
++				s_shadow.last_start = s_scene.frames;
 +			const bool sea = s_sea_seen != 0 && (s_scene.frames - s_sea_seen <= 30 || SceneInPlace());
 +			if (scene_ok && !sea && sw.debug == 0)
 +			{
@@ -10953,6 +11700,9 @@ index 98483f2..e8e058b 100644
 +			{
 +				static const bool trace = std::getenv("PS2_LIGHT_TRACE") != nullptr;
 +				if (trace)
++					std::fprintf(stderr, "[sea] frame %u: camera %d, age %u, sea %d: last seen %u, fog of most draws %06x; in place %d: %zu of the place, last shadows %u, busy %d\n", s_scene.frames, scene_ok, s_scene.age, sea,
++						s_sea_seen, s_frame_fog, SceneInPlace(), s_known.of_place, s_shadow.last_start, s_shadow.busy);
++				if (trace)
 +					std::fprintf(stderr, "[light at] frame %u picture %u: %s, camera %d, sea %d, under %d, water %d (%.0f %.2f %.2f %.2f), map %d, tint %.2f, fog %06x, whole %d, %dx%d and depth %dx%d\n", s_scene.frames, s_scene.picture,
 +						card ? "a card" : (lit_before ? "the end" : "the end, not lit yet"), scene_ok, sea, under, water, s_scene.water[0], s_scene.water[1], s_scene.water[2], s_scene.water[3], shadow_map,
 +						p[3], s_scene_fog, s_scene.whole, size.x, size.y, s_ao.ds->m_texture->GetWidth(), s_ao.ds->m_texture->GetHeight());
@@ -10963,6 +11713,12 @@ index 98483f2..e8e058b 100644
 +				LightScene(sw, p, s_ao.ds->m_texture, s_ao.rt->m_texture, scale, lit, bloom, lamps, water, under && scene_ok && sw.debug == 0,
 +					shadow_map, environment, map_rays);
 +			}
++			if (!lit_before)
++			{
++				s_note.flags |= GSPictureNote::kLit | (card ? GSPictureNote::kAtCard : 0u) | (s_scene.whole ? GSPictureNote::kWhole : 0u);
++				s_note.fog = s_scene_fog;
++				s_note.tint = p[3];
++			}
 +			s_ao.lit = true;
 +			if (!card && sw.fsr && scene_ok && sw.debug == 0 && s_ao.ds->m_texture->GetSize() == size)
 +			{
@@ -10971,6 +11727,7 @@ index 98483f2..e8e058b 100644
 +				{
 +					g_texture_cache->Rescaled(s_ao.rt, result, whole, src);
 +					s_fsr.finished = s_ao.rt->m_TEX0.TBP0;
++					s_note.flags |= GSPictureNote::kUpscaled;
 +					// this draw's own depth, too, when it is onto this picture: the two have to be of one size
 +					if (rt == s_ao.rt && ds && ds->m_scale != whole)
 +					{
@@ -10997,7 +11754,7 @@ index 98483f2..e8e058b 100644
  	if (!skip_draw)
  		DrawPrims(rt, ds, src, tmm);
  
-@@ -5650,6 +9269,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
+@@ -5650,6 +9353,26 @@ void GSRendererHW::EmulateZbuffer(const GSTextureCache::Target* ds)
  			m_conf.ps.zclamp = true;
  		}
  	}
@@ -11024,7 +11781,7 @@ index 98483f2..e8e058b 100644
  }
  
  void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCache::Target* ds,
-@@ -5763,6 +9402,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
+@@ -5763,6 +9486,14 @@ void GSRendererHW::CalculateAlphaRange(GSTextureCache::Target* rt, GSTextureCach
  		ds->m_alpha_min = std::min(static_cast<u32>(ds->m_alpha_min), static_cast<u32>(m_vt.m_min.p.z) >> 24);
  		GL_INS("HW: New DS Alpha Range: %d-%d", ds->m_alpha_min, ds->m_alpha_max);
  
@@ -11039,7 +11796,7 @@ index 98483f2..e8e058b 100644
  		if (GSLocalMemory::m_psm[ds->m_TEX0.PSM].bpp == 16)
  		{
  			ds->m_alpha_max &= 128;
-@@ -6212,6 +9859,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
+@@ -6212,6 +9943,14 @@ void GSRendererHW::DetermineVSConfig(GSTextureCache::Target* rt, float rtscale,
  	m_conf.cb_vs.vertex_scale = GSVector2(sx, sy);
  	m_conf.cb_vs.vertex_offset = GSVector2(ox * sx + ox2 + 1, oy * sy + oy2 + 1);
  
@@ -11054,7 +11811,7 @@ index 98483f2..e8e058b 100644
  	m_conf.vs.iip = !IsFlatShaded();
  }
  
-@@ -10270,6 +13925,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
+@@ -10270,6 +14009,7 @@ bool GSRendererHW::TryTargetClear(GSTextureCache::Target* rt, GSTextureCache::Ta
  			ds->m_dirty.clear();
  			ds->m_alpha_max = z >> 24;
  			ds->m_alpha_min = z >> 24;
@@ -11064,10 +11821,10 @@ index 98483f2..e8e058b 100644
  			{
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
 new file mode 100644
-index 0000000..db9f593
+index 0000000..aff1400
 --- /dev/null
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSceneLight.h
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,42 @@
 +// SPDX-FileCopyrightText: 2026 ps2-native-recomp
 +// SPDX-License-Identifier: GPL-3.0+
 +
@@ -11093,6 +11850,21 @@ index 0000000..db9f593
 +void GSSetWholePicture(bool whole);
 +// a picture was drawn that is not shown (no VSync follows it): what comes next is another one
 +void GSNextPicture();
++// how the last finished picture was lit, for the watch over flashes (PS2_FLASH_WATCH)
++struct GSPictureNote
++{
++	enum : u32
++	{
++		kLit = 1, kAtCard = 2, kRays = 4, kNoRays = 8, kNewScene = 16, kWhole = 32, kBusy = 64, kMine = 128, kUpscaled = 256
++	};
++	u32 flags = 0;
++	u32 solid = 0; // solid triangles before the lighting
++	u32 late = 0;  // and after it
++	u32 fog = 0;
++	float tint = 0.0f;
++	u32 others = 0; // the rays' triangles that are not of the place
++};
++GSPictureNote GSLastPicture();
 +// a switch's number as switches.txt has it now (it is read again while the game runs), else as the game started with it, else 0
 +int GSLiveSwitchNumber(const char* name);
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSSharpText.h
@@ -11532,7 +12304,7 @@ index 3ae8b84..ffbcb44 100644
  }
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
-index 3232ae2..5fd85fd 100644
+index 3232ae2..a8a06b7 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.cpp
 @@ -446,6 +446,22 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list, bool enab
@@ -11579,7 +12351,7 @@ index 3232ae2..5fd85fd 100644
  	VkResult res = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
  	if (res != VK_SUCCESS)
  	{
-@@ -3538,6 +3568,261 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
+@@ -3538,6 +3568,270 @@ void GSDeviceVK::DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float para
  	static_cast<GSTextureVK*>(dTex)->TransitionToLayout(GSTextureVK::Layout::ShaderReadOnly);
  }
  
@@ -11654,7 +12426,7 @@ index 3232ae2..5fd85fd 100644
 +GSDeviceVK::RaySet* GSDeviceVK::FreeRaySet(std::vector<std::unique_ptr<RaySet>>& sets)
 +{
 +	for (std::unique_ptr<RaySet>& set : sets)
-+		if (set->used <= GetCompletedFenceCounter() && set.get() != m_rays.world_now)
++		if (set->used <= GetCompletedFenceCounter() && set.get() != m_rays.world_now && set.get() != m_rays.place_now)
 +			return set.get();
 +	if (sets.size() >= 64)
 +		return nullptr;
@@ -11662,11 +12434,11 @@ index 3232ae2..5fd85fd 100644
 +	return sets.back().get();
 +}
 +
-+bool GSDeviceVK::BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type)
++bool GSDeviceVK::BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type, bool lasting)
 +{
 +	VkAccelerationStructureBuildGeometryInfoKHR info = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
 +	info.type = type;
-+	info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
++	info.flags = lasting ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
 +	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 +	info.geometryCount = 1;
 +	info.pGeometries = &geometry;
@@ -11701,7 +12473,7 @@ index 3232ae2..5fd85fd 100644
 +	return true;
 +}
 +
-+bool GSDeviceVK::BuildTriangles(RaySet& set, const float* corners, u32 count)
++bool GSDeviceVK::BuildTriangles(RaySet& set, const float* corners, u32 count, bool lasting)
 +{
 +	constexpr VkBufferUsageFlags usage = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 +	if (!RayBufferFor(set.input, static_cast<VkDeviceSize>(count) * 9 * sizeof(float), usage, true))
@@ -11716,14 +12488,21 @@ index 3232ae2..5fd85fd 100644
 +	g.geometry.triangles.vertexStride = 3 * sizeof(float);
 +	g.geometry.triangles.maxVertex = count * 3 - 1;
 +	g.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
-+	return BuildRaySet(set, g, count, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR);
++	return BuildRaySet(set, g, count, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, lasting);
 +}
 +
-+bool GSDeviceVK::SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count)
++bool GSDeviceVK::SetRayScene(const float* place, u32 place_count, const float* world, u32 world_count, const float* player, u32 player_count)
 +{
 +	if (!m_rays.usable)
 +		return false;
 +	EndRenderPass();
++	if (place) // most of it, made once, with care
++	{
++		RaySet* const set = place_count ? FreeRaySet(m_rays.place) : nullptr;
++		m_rays.place_now = set && BuildTriangles(*set, place, place_count, true) ? set : nullptr;
++	}
++	if (world && !world_count)
++		m_rays.world_now = nullptr;
 +	if (world && world_count)
 +	{
 +		RaySet* const set = FreeRaySet(m_rays.world);
@@ -11738,23 +12517,23 @@ index 3232ae2..5fd85fd 100644
 +		if (mine && !BuildTriangles(*mine, player, player_count))
 +			mine = nullptr;
 +	}
-+	if (!m_rays.world_now && !mine)
++	if (!m_rays.place_now && !m_rays.world_now && !mine)
 +		return false;
 +	RaySet* const scene = FreeRaySet(m_rays.scene);
-+	if (!scene || !RayBufferFor(scene->input, 2 * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true))
++	if (!scene || !RayBufferFor(scene->input, 3 * sizeof(VkAccelerationStructureInstanceKHR), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, true))
 +		return false;
-+	VkAccelerationStructureInstanceKHR list[2] = {};
++	VkAccelerationStructureInstanceKHR list[3] = {};
 +	u32 count = 0;
-+	for (int i = 0; i < 2; i++)
++	for (int i = 0; i < 3; i++)
 +	{
-+		RaySet* const set = i ? mine : m_rays.world_now;
++		RaySet* const set = i == 2 ? m_rays.place_now : (i ? mine : m_rays.world_now);
 +		if (!set)
 +			continue;
 +		set->used = GetCurrentFenceCounter();
 +		VkAccelerationStructureInstanceKHR& one = list[count++];
 +		one.transform.matrix[0][0] = one.transform.matrix[1][1] = one.transform.matrix[2][2] = 1.0f;
 +		one.instanceCustomIndex = static_cast<u32>(i);
-+		one.mask = i ? 0x02 : 0x01; // the lamps' rays pass the sub by
++		one.mask = i == 1 ? 0x02 : 0x01; // the lamps' rays pass the sub by
 +		one.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
 +		one.accelerationStructureReference = set->address;
 +	}
@@ -11779,9 +12558,9 @@ index 3232ae2..5fd85fd 100644
 +	return true;
 +}
 +
-+void GSDeviceVK::DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32])
++void GSDeviceVK::DoRayShadow(GSTexture* depth, GSTexture* coarse, GSTexture* target, const float params[32])
 +{
-+	DrawByRays(m_rays.shadow, depth, nullptr, target, params);
++	DrawByRays(m_rays.shadow, depth, coarse, target, params);
 +}
 +
 +void GSDeviceVK::DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32])
@@ -11806,6 +12585,8 @@ index 3232ae2..5fd85fd 100644
 +	{
 +		vkCmdBindDescriptorSets(GetCurrentCommandBuffer(), VK_PIPELINE_BIND_POINT_GRAPHICS, m_rays.pipeline_layout, 1, 1, &m_rays.scene_now->descriptor, 0, nullptr);
 +		m_rays.scene_now->used = GetCurrentFenceCounter();
++		if (m_rays.place_now)
++			m_rays.place_now->used = GetCurrentFenceCounter();
 +		if (m_rays.world_now)
 +			m_rays.world_now->used = GetCurrentFenceCounter();
 +		DrawStretchRect(GSVector4(0.0f, 0.0f, 1.0f, 1.0f), GSVector4(dRect), target->GetSize());
@@ -11816,7 +12597,7 @@ index 3232ae2..5fd85fd 100644
 +
 +void GSDeviceVK::DestroyRays()
 +{
-+	for (auto* sets : {&m_rays.world, &m_rays.player, &m_rays.scene})
++	for (auto* sets : {&m_rays.place, &m_rays.world, &m_rays.player, &m_rays.scene})
 +		for (std::unique_ptr<RaySet>& set : *sets)
 +		{
 +			if (set->as != VK_NULL_HANDLE)
@@ -11841,7 +12622,7 @@ index 3232ae2..5fd85fd 100644
  void GSDeviceVK::DoFXAA(GSTexture* sTex, GSTexture* dTex)
  {
  	const GSVector4 sRect = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
-@@ -3992,6 +4277,7 @@ bool GSDeviceVK::CreatePipelineLayouts()
+@@ -3992,6 +4286,7 @@ bool GSDeviceVK::CreatePipelineLayouts()
  
  	dslb.SetPushFlag();
  	dslb.AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, NUM_UTILITY_SAMPLERS, VK_SHADER_STAGE_FRAGMENT_BIT);
@@ -11849,7 +12630,7 @@ index 3232ae2..5fd85fd 100644
  	if ((m_utility_ds_layout = dslb.Create(dev)) == VK_NULL_HANDLE)
  		return false;
  	Vulkan::SetObjectName(dev, m_utility_ds_layout, "Convert descriptor layout");
-@@ -4541,9 +4827,117 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
+@@ -4541,9 +4836,117 @@ bool GSDeviceVK::CompilePostProcessingPipelines()
  		Vulkan::SetObjectName(m_device, m_shadeboost_pipeline, "Shadeboost pipeline");
  	}
  
@@ -11967,7 +12748,7 @@ index 3232ae2..5fd85fd 100644
  bool GSDeviceVK::CompileCASPipelines()
  {
  	VkDevice dev = m_device;
-@@ -4829,6 +5223,13 @@ void GSDeviceVK::DestroyResources()
+@@ -4829,6 +5232,13 @@ void GSDeviceVK::DestroyResources()
  		vkDestroyPipeline(m_device, m_fxaa_pipeline, nullptr);
  	if (m_shadeboost_pipeline != VK_NULL_HANDLE)
  		vkDestroyPipeline(m_device, m_shadeboost_pipeline, nullptr);
@@ -11981,7 +12762,7 @@ index 3232ae2..5fd85fd 100644
  
  	for (VkPipeline it : m_cas_pipelines)
  	{
-@@ -5178,6 +5579,7 @@ void GSDeviceVK::InitializeState()
+@@ -5178,6 +5588,7 @@ void GSDeviceVK::InitializeState()
  		m_tfx_textures[i] = m_null_texture.get();
  
  	m_utility_texture = m_null_texture.get();
@@ -11989,7 +12770,7 @@ index 3232ae2..5fd85fd 100644
  
  	m_point_sampler = GetSampler(GSHWDrawConfig::SamplerSelector::Point());
  	if (m_point_sampler)
-@@ -5324,6 +5726,7 @@ void GSDeviceVK::InvalidateCachedState()
+@@ -5324,6 +5735,7 @@ void GSDeviceVK::InvalidateCachedState()
  	for (u32 i = 0; i < NUM_TFX_TEXTURES; i++)
  		m_tfx_textures[i] = m_null_texture.get();
  	m_utility_texture = m_null_texture.get();
@@ -11997,7 +12778,7 @@ index 3232ae2..5fd85fd 100644
  	m_current_framebuffer = VK_NULL_HANDLE;
  	m_current_render_target = nullptr;
  	m_current_depth_target = nullptr;
-@@ -5530,6 +5933,27 @@ void GSDeviceVK::SetUtilityTexture(GSTexture* tex, VkSampler sampler)
+@@ -5530,6 +5942,27 @@ void GSDeviceVK::SetUtilityTexture(GSTexture* tex, VkSampler sampler)
  	m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
  }
  
@@ -12025,7 +12806,7 @@ index 3232ae2..5fd85fd 100644
  void GSDeviceVK::SetUtilityPushConstants(const void* data, u32 size)
  {
  	vkCmdPushConstants(GetCurrentCommandBuffer(), m_utility_pipeline_layout,
-@@ -5551,6 +5975,11 @@ void GSDeviceVK::UnbindTexture(GSTextureVK* tex)
+@@ -5551,6 +5984,11 @@ void GSDeviceVK::UnbindTexture(GSTextureVK* tex)
  		m_utility_texture = m_null_texture.get();
  		m_dirty_flags |= DIRTY_FLAG_UTILITY_TEXTURE;
  	}
@@ -12037,7 +12818,7 @@ index 3232ae2..5fd85fd 100644
  	if (m_current_render_target == tex || m_current_depth_target == tex)
  	{
  		EndRenderPass();
-@@ -5844,6 +6273,8 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
+@@ -5844,6 +6282,8 @@ bool GSDeviceVK::ApplyUtilityState(bool already_execed)
  		Vulkan::DescriptorSetUpdateBuilder dsub;
  		dsub.AddCombinedImageSamplerDescriptorWrite(
  			VK_NULL_HANDLE, 0, m_utility_texture->GetView(), m_utility_sampler, m_utility_texture->GetVkLayout());
@@ -12047,7 +12828,7 @@ index 3232ae2..5fd85fd 100644
  	}
  
 diff --git a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
-index c245f34..2e43000 100644
+index c245f34..1f1a603 100644
 --- a/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
 +++ b/pcsx2-gs/pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h
 @@ -47,6 +47,7 @@ public:
@@ -12075,7 +12856,7 @@ index c245f34..2e43000 100644
  
  	VkPipeline GetConvertPipeline(ShaderConvertSelector shader) const
  	{
-@@ -491,6 +493,57 @@ private:
+@@ -491,6 +493,58 @@ private:
  	void DoInterlace(GSTexture* sTex, const GSVector4& sRect, GSTexture* dTex, const GSVector4& dRect,
  		ShaderInterlace shader, Filter filter, const InterlaceConstantBuffer& cb) final;
  	void DoShadeBoost(GSTexture* sTex, GSTexture* dTex, const float params[4]) final;
@@ -12083,8 +12864,8 @@ index c245f34..2e43000 100644
 +
 +	// ps2-native-recomp: rays through the scene's triangles (PS2_RAY_SHADOWS)
 +	bool HasRays() final { return m_rays.usable; }
-+	bool SetRayScene(const float* world, u32 world_count, const float* player, u32 player_count) final;
-+	void DoRayShadow(GSTexture* depth, GSTexture* target, const float params[32]) final;
++	bool SetRayScene(const float* place, u32 place_count, const float* world, u32 world_count, const float* player, u32 player_count) final;
++	void DoRayShadow(GSTexture* depth, GSTexture* coarse, GSTexture* target, const float params[32]) final;
 +	void DoRayLight(GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]) final;
 +	void DrawByRays(VkPipeline pipeline, GSTexture* depth, GSTexture* picture, GSTexture* target, const float params[32]);
 +	bool CreateRays(const std::string& utility_source, VkRenderPass render_pass);
@@ -12121,19 +12902,20 @@ index c245f34..2e43000 100644
 +		VkDescriptorPool pool = VK_NULL_HANDLE;
 +		VkPipeline shadow = VK_NULL_HANDLE;
 +		VkPipeline light = VK_NULL_HANDLE;
-+		std::vector<std::unique_ptr<RaySet>> world, player, scene;
++		std::vector<std::unique_ptr<RaySet>> place, world, player, scene;
++		RaySet* place_now = nullptr;
 +		RaySet* world_now = nullptr;
 +		RaySet* scene_now = nullptr;
 +	} m_rays;
 +	bool RayBufferFor(RayBuffer& b, VkDeviceSize size, VkBufferUsageFlags usage, bool host);
 +	void RayBufferFree(RayBuffer& b);
 +	RaySet* FreeRaySet(std::vector<std::unique_ptr<RaySet>>& sets);
-+	bool BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type);
-+	bool BuildTriangles(RaySet& set, const float* corners, u32 count);
++	bool BuildRaySet(RaySet& set, const VkAccelerationStructureGeometryKHR& geometry, u32 count, VkAccelerationStructureTypeKHR type, bool lasting = false);
++	bool BuildTriangles(RaySet& set, const float* corners, u32 count, bool lasting = false);
  	void DoFXAA(GSTexture* sTex, GSTexture* dTex) final;
  
  	bool DoCAS(
-@@ -675,6 +728,7 @@ public:
+@@ -675,6 +729,7 @@ public:
  	void SetLineWidth(float width);
  
  	void SetUtilityTexture(GSTexture* tex, VkSampler sampler);
@@ -12141,7 +12923,7 @@ index c245f34..2e43000 100644
  	void SetUtilityPushConstants(const void* data, u32 size);
  	void UnbindTexture(GSTextureVK* tex);
  
-@@ -769,6 +823,7 @@ private:
+@@ -769,6 +824,7 @@ private:
  	std::array<u32, NUM_TFX_DYNAMIC_OFFSETS> m_tfx_dynamic_offsets{};
  
  	const GSTextureVK* m_utility_texture = nullptr;
@@ -12552,7 +13334,7 @@ index ec28d3c..c89a757 100644
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
      wgpuQueueWriteBuffer(g_queue, g_blit_params, 16, tail, sizeof tail);
 diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
-index 2a27611..e7d91e8 100644
+index 2a27611..81c1d62 100644
 --- a/runtime/src/gs/gs.cpp
 +++ b/runtime/src/gs/gs.cpp
 @@ -2439,6 +2439,18 @@ std::uint32_t g_present_frame = 0;
@@ -12599,21 +13381,24 @@ index 2a27611..e7d91e8 100644
          if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
          bool presented = false;
          hitch::Clock::time_point step_start{};
-@@ -2511,6 +2532,13 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2511,6 +2532,16 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
          }
          case queue::kState: serve_state(payload); break;
          case queue::kRenderer: serve_renderer(h.arg0 != 0); break;
 +        case queue::kScene:
-+            if (const Backend *b = backend(); b && b->scene && h.arg0 <= 128) {
-+                float data[128];
-+                std::memcpy(data, payload, h.arg0 * 4);
-+                b->scene(data, h.arg0);
++            if (const Backend *b = backend(); b && b->scene) {
++                // as long as it is: with many lamps (shots, blasts) it was once longer than this had room for and was left out, camera
++                // and all, and the lighting went off until they were gone
++                static thread_local std::vector<float> data;
++                data.resize(h.arg0);
++                std::memcpy(data.data(), payload, h.arg0 * 4);
++                b->scene(data.data(), h.arg0);
 +            }
 +            break;
          case queue::kIdle:
              flush_and_wait();
              g_idle_done.fetch_add(1);
-@@ -2589,6 +2617,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
+@@ -2589,6 +2620,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
              return Rendered::presented;
          }
      }
@@ -12710,10 +13495,18 @@ index 0a60f54..45bb24d 100644
  		{
  			if (!std::strcmp(file->name, filename))
 diff --git a/runtime/src/gs/pcsx2/wire.cpp b/runtime/src/gs/pcsx2/wire.cpp
-index 375ba70..5cb5802 100644
+index 375ba70..47356f6 100644
 --- a/runtime/src/gs/pcsx2/wire.cpp
 +++ b/runtime/src/gs/pcsx2/wire.cpp
-@@ -14,6 +14,7 @@
+@@ -4,6 +4,7 @@
+ #include "gs/gs.hpp"
+ #include "gs/pcsx2/game_list.hpp"
+ #include "gs/pcsx2/pcsx2_gs.hpp"
++#include "ps2/system.hpp"
+ #include "ps2/video.hpp"
+ 
+ #include "Config.h"
+@@ -14,6 +15,7 @@
  #include "GS/Renderers/Common/GSRenderer.h"
  #include "GS/Renderers/HW/GSTextureCache.h"
  #include "GS/Renderers/HW/GSTextureReplacements.h"
@@ -12721,7 +13514,7 @@ index 375ba70..5cb5802 100644
  #include "PerformanceMetrics.h"
  #include "SaveState.h"
  #include "VMManager.h"
-@@ -24,12 +25,17 @@
+@@ -24,12 +26,17 @@
  #include "common/StringUtil.h"
  #ifdef _WIN32
  #include "common/RedtapeWindows.h"
@@ -12739,7 +13532,7 @@ index 375ba70..5cb5802 100644
  #include <cstdlib>
  #include <cstring>
  
-@@ -494,13 +500,23 @@ void switch_pack(bool on)
+@@ -494,13 +501,23 @@ void switch_pack(bool on)
  	GSUpdateConfig(next);
  }
  
@@ -12764,7 +13557,7 @@ index 375ba70..5cb5802 100644
  	EmuConfig.CurrentAspectRatio = EmuConfig.GS.AspectRatio; // the one the present reads
  	EmuConfig.GS.FXAA = false;
  	// PS2_NO_DEINTERLACE (as for the other renderers): each field as it is, without the half-height field's offset of one line on
-@@ -512,6 +528,14 @@ bool open(const BackendOptions& options)
+@@ -512,6 +529,14 @@ bool open(const BackendOptions& options)
  	const std::string pack = pack_folder();
  	GSTextureReplacements::SetExplicitDirectory(pack);
  	EmuConfig.GS.LoadTextureReplacements = !pack.empty();
@@ -12779,13 +13572,14 @@ index 375ba70..5cb5802 100644
  	ps2::set_tex_pack_loaded(false);
  	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
  	const char* list = std::getenv("PS2_GS_LIST");
-@@ -599,10 +623,2186 @@ struct Guard
+@@ -599,10 +624,2448 @@ struct Guard
  };
  Guard g_guard;
  
 +void vsync_now(const PrivRegs& regs);
 +bool picture_now(std::vector<std::uint32_t>& rgba, std::uint32_t& width, std::uint32_t& height);
 +void dump_picture(u64 vsync, int index, int count);
++void flash_watch(u64 vsync, double t, int index, int count);
 +
 +// ---- PS2_SMOOTH: smooth motion while the game ticks at 30 -----------------------------------------------------------------------------
 +// PS2_SMOOTH=<pictures a second> (60 to 300; 0 or unset: off). A game that draws one picture every second refresh (Sub Rebellion's
@@ -12888,7 +13682,7 @@ index 375ba70..5cb5802 100644
 +	double g_test_phase = 0.2, g_test_step = 0.0;
 +	std::vector<s32> g_fx, g_fy;   // per held vertex: where it was (raw), or INT32_MIN for no match
 +	std::vector<s64> g_fz;
-+	std::vector<float> g_scene_from;
++	std::vector<float> g_scene_from; // the picture before's camera, sun, lamps and player (its last scene event)
 +	PrivRegs g_regs{};
 +	// the shown buffer: the game draws a picture into one buffer while the TV shows the other and swaps them at its next picture, so
 +	// the drawings are shown from the buffer they go into (g_show: its FBP, or -1 to show what the game asks)
@@ -13051,6 +13845,8 @@ index 375ba70..5cb5802 100644
 +	// PS2_SMOOTH_LOG
 +	u64 g_log_presents = 0, g_log_ticks = 0, g_log_matched = 0, g_log_verts = 0, g_log_late = 0, g_log_k = 0, g_log_jumps = 0, g_log_cut = 0;
 +	std::chrono::steady_clock::time_point g_log_at;
++	double g_log_show_ms = 0.0, g_log_whole_ms = 0.0, g_log_gpu_ms = 0.0, g_log_worst_ms = 0.0; // of the drawings: showing them, all of it, the card's own time, the slowest one
++	u64 g_log_costs = 0;
 +
 +	bool on()
 +	{
@@ -14265,7 +15061,10 @@ index 375ba70..5cb5802 100644
 +			std::fprintf(stderr, "[smooth] %llu of %zu vertices placed: %llu by the camera, %llu as the player's, %llu by their shape's match (cameras %d %d, player %d %d)\n",
 +				static_cast<unsigned long long>(matched), b.verts.size(), static_cast<unsigned long long>(by_camera), static_cast<unsigned long long>(by_player),
 +				static_cast<unsigned long long>(by_shape), now.ok ? 1 : 0, before.ok ? 1 : 0, now.player ? 1 : 0, before.player ? 1 : 0);
-+		g_scene_from = a.scene;
++		g_scene_from.clear();
++		for (const Event& e : a.events)
++			if (e.kind == 2)
++				g_scene_from.assign(a.scene.begin() + e.offset, a.scene.begin() + e.offset + e.count);
 +		// more than a tenth of the picture too far to follow: it jumped
 +		// a cut to another view: by the camera (its turn and its way between the two pictures; the sub's fastest turn is about four degrees),
 +		// or most of the picture out of reach. Fast turns close to a wall put many corners out of reach and are no cut
@@ -14320,6 +15119,31 @@ index 375ba70..5cb5802 100644
 +	void apply_transfer(int path, const std::uint8_t* data, std::uint32_t qwc);
 +	void apply_end_packet(int path);
 +
++	// the scene's numbers at t of the way: the camera and the sun, the lamps when there are as many, the player when both have one. (Only
++	// when both were of one length, a shot that came or went left the lighting with the later camera for all the pictures in between: the
++	// shadows jumped ahead and back)
++	void scene_between(std::vector<float>& to, const std::vector<float>& from, float t)
++	{
++		constexpr size_t kLamps = 61, kLamp = 8, kPlayer = 16;
++		if (from.size() < 52 || to.size() < 52)
++			return;
++		const auto mix = [&](size_t a, size_t b, size_t n) {
++			for (size_t i = 0; i < n; i++)
++				to[b + i] = from[a + i] + (to[b + i] - from[a + i]) * t;
++		};
++		mix(0, 0, 52);
++		if (from.size() < kLamps || to.size() < kLamps)
++			return;
++		const size_t lamps_from = static_cast<size_t>(std::max(from[52], 0.0f)), lamps_to = static_cast<size_t>(std::max(to[52], 0.0f));
++		const size_t end_from = kLamps + lamps_from * kLamp, end_to = kLamps + lamps_to * kLamp;
++		if (from.size() < end_from || to.size() < end_to)
++			return;
++		if (lamps_from == lamps_to)
++			mix(kLamps, kLamps, lamps_to * kLamp);
++		if (from.size() >= end_from + kPlayer && to.size() >= end_to + kPlayer)
++			mix(end_from, end_to, kPlayer);
++	}
++
 +	// draws a frame's stream: as it is (t = 1) or with its vertices at t of the way from where they were
 +	void replay(const Frame& f, float t, size_t from = 0)
 +	{
@@ -14372,9 +15196,8 @@ index 375ba70..5cb5802 100644
 +				case 2:
 +				{
 +					scene.assign(f.scene.begin() + e.offset, f.scene.begin() + e.offset + e.count);
-+					if (t < 1.0f && g_scene_from.size() == f.scene.size())
-+						for (u32 i = 0; i < e.count; i++)
-+							scene[i] = g_scene_from[e.offset + i] + (scene[i] - g_scene_from[e.offset + i]) * t;
++					if (t < 1.0f)
++						scene_between(scene, g_scene_from, t);
 +					GSSetSceneInfo(scene.data(), e.count);
 +					break;
 +				}
@@ -14414,7 +15237,9 @@ index 375ba70..5cb5802 100644
 +	void present(double clock)
 +	{
 +		GSSetSmoothClock(true, clock);
++		const auto before = std::chrono::steady_clock::now();
 +		vsync_now(regs_to_show(g_regs));
++		g_log_show_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count();
 +	}
 +
 +	void keep_as_previous(Frame& f)
@@ -14550,6 +15375,33 @@ index 375ba70..5cb5802 100644
 +			g_log_ticks ? static_cast<double>(g_log_k) / static_cast<double>(g_log_ticks) : 0.0,
 +			g_log_verts ? 100.0 * static_cast<double>(g_log_matched) / static_cast<double>(g_log_verts) : 0.0, static_cast<unsigned long long>(g_log_late), static_cast<unsigned long long>(g_log_cut), static_cast<unsigned long long>(g_log_jumps), g_cost_ms, halves() ? g_vsync_ms : period_ms(), g_screen.ok && !halves() ? " (locked to the screen's refresh)" : "",
 +			static_cast<unsigned long long>(g_log_late_cam), static_cast<unsigned long long>(g_log_fits), static_cast<unsigned long long>(g_log_nofit), static_cast<unsigned long long>(g_log_sheets));
++		if (g_log_costs)
++		{
++			const double n = static_cast<double>(g_log_costs), card = g_chip_ms + PerformanceMetrics::g_presented_gpu_ms;
++			std::fprintf(stderr, "[smooth] a drawing took %.2f ms on average, %.1f at most; %.2f of it handing it to the screen; the card itself worked %.2f ms on one\n",
++				g_log_whole_ms / n, g_log_worst_ms, g_log_show_ms / n, (card - g_log_gpu_ms) / n);
++			g_log_gpu_ms = card;
++			// and what that went to, the dearest first (PS2_CARD_TIMES)
++			using Kinds = std::vector<std::pair<const char*, double>>;
++			const auto say = [](const char* what, Kinds kinds, double by) {
++				std::sort(kinds.begin(), kinds.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
++				std::string text;
++				for (const auto& [kind, ms] : kinds)
++				{
++					char one[80];
++					std::snprintf(one, sizeof(one), "%s%s %.2f", text.empty() ? "" : ", ", kind, ms / by);
++					text += one;
++				}
++				if (!text.empty())
++					std::fprintf(stderr, "[smooth] the card's ms %s: %s\n", what, text.c_str());
++			};
++			Kinds dearest;
++			const Kinds kinds = g_gs_device ? g_gs_device->TakeCardTimes(dearest) : Kinds();
++			say("on one", kinds, n);
++			say("at the dearest moment", dearest, 1.0);
++		}
++		g_log_costs = 0;
++		g_log_whole_ms = g_log_show_ms = g_log_worst_ms = 0.0;
 +		g_log_presents = g_log_ticks = g_log_matched = g_log_verts = g_log_late = g_log_k = g_log_jumps = g_log_cut = 0;
 +		g_log_at = now;
 +	}
@@ -14559,6 +15411,12 @@ index 375ba70..5cb5802 100644
 +	{
 +		// one that takes far longer than the others (a shader made, a texture read from the disc) says nothing about the next: counted as
 +		// twice what is usual. When they all take longer the average is there within a few tens of pictures
++		if (ms > 0.0 && ms < 1000.0)
++		{
++			g_log_costs++;
++			g_log_whole_ms += ms;
++			g_log_worst_ms = std::max(g_log_worst_ms, ms);
++		}
 +		if (ms > 0.0 && ms < 1000.0)
 +			g_cost_ms = g_cost_ms <= 0.0 ? std::min(ms, 4.0) : g_cost_ms + (std::min(ms, 2.0 * g_cost_ms + 1.0) - g_cost_ms) * 0.1;
 +	}
@@ -14779,6 +15637,7 @@ index 375ba70..5cb5802 100644
 +		present(static_cast<double>(g_last_content) + 2.0 * t);
 +		note_cost(std::chrono::duration<double, std::milli>(clock::now() - before).count());
 +		g_log_presents++;
++		flash_watch(g_last_content, t, last ? 1 : 0, whole ? 1 : 0);
 +		adapt_rate(false);
 +		g_grid += std::chrono::duration_cast<clock::duration>(std::chrono::duration<double, std::milli>(p));
 +		lock_to_screen();
@@ -14807,6 +15666,7 @@ index 375ba70..5cb5802 100644
 +		note_cost(std::chrono::duration<double, std::milli>(clock::now() - before).count());
 +		g_log_presents++;
 +		dump_picture(g_last_content, g_next, g_k);
++		flash_watch(g_last_content, t, g_next, g_k);
 +		if (last && g_test_grid)
 +		{
 +			g_test_phase += g_k * g_test_step - 1.0;
@@ -14954,6 +15814,201 @@ index 375ba70..5cb5802 100644
 +	}
 +}
 +
++// PS2_FLASH_WATCH=1, for tests: looks at every picture shown, in play, at any resolution. A small copy of each comes
++// back from the card some pictures later, without waiting for it; one that does not lie between those before and after it is a flash: it
++// is told in the log with how it was lit, and the three pictures go into flash-pictures.ppm, middle-sized, one after the other. All the small copies go into flash.bin:
++// a head (magic "FLS1", width, height, vertical blank, t, index, count, GSPictureNote), then rgb, each byte less the last picture's.
++void flash_watch(u64 vsync, double t, int index, int count)
++{
++	static const bool on = [] { const char* v = std::getenv("PS2_FLASH_WATCH"); return v && *v && std::strcmp(v, "0") != 0; }();
++	// into the game's folder: --frames-dir would put the game on one thread, which is not how it is played
++	static const std::string folder = ps2::g_options.frames_dir.empty() ? ps2::g_options.game_dir : ps2::g_options.frames_dir;
++	if (!on || dead())
++		return;
++	constexpr size_t kRing = 16;
++	struct Head
++	{
++		char magic[4] = {'F', 'L', 'S', '1'};
++		u16 w = 0, h = 0;
++		u64 vsync = 0;
++		float t = 0.0f;
++		u16 index = 0, count = 0;
++		GSPictureNote note;
++	};
++	struct One
++	{
++		std::unique_ptr<GSDownloadTexture> small;
++		GSTexture* middle = nullptr; // kept while the game runs
++		Head head;
++		std::vector<u8> rgb;
++		bool waiting = false;
++	};
++	static One* const ring = new One[kRing]; // never given back: the card is gone before the program ends
++	static u64 put = 0, taken = 0;
++	static std::FILE* file = nullptr;
++	static std::vector<u8> before;
++	static int written = 0;
++	static u64 last_written = 0;
++	static u64 flashes = 0;
++
++	GSTexture* const now = g_gs_device ? g_gs_device->GetCurrent() : nullptr;
++	if (!now)
++		return;
++	if (!file)
++		file = std::fopen((folder + "/flash.bin").c_str(), "wb");
++	if (!file)
++		return;
++	const auto read = [](GSDownloadTexture& down, int w, int h, std::vector<u8>& rgb) {
++		const GSVector4i all(0, 0, w, h);
++		down.Flush();
++		if (!down.Map(all))
++			return false;
++		rgb.resize(static_cast<size_t>(w) * h * 3);
++		for (int y = 0; y < h; y++)
++			for (int x = 0; x < w; x++)
++				std::memcpy(rgb.data() + (static_cast<size_t>(y) * w + x) * 3, down.GetMapPointer() + static_cast<size_t>(down.GetMapPitch()) * y + x * 4, 3);
++		down.Unmap();
++		return true;
++	};
++
++	// halved again and again: each step is the mean of four
++	One& one = ring[put % kRing];
++	one.waiting = false;
++	GSTexture* from = now;
++	GSTexture* temporary = nullptr;
++	bool middle = false;
++	while (from->GetWidth() > 48)
++	{
++		const GSVector2i size(std::max((from->GetWidth() + 1) / 2, 1), std::max((from->GetHeight() + 1) / 2, 1));
++		GSTexture* to = nullptr;
++		if (!middle && size.x <= 640)
++		{
++			middle = true;
++			if (one.middle && one.middle->GetSize() != size)
++			{
++				g_gs_device->Recycle(one.middle);
++				one.middle = nullptr;
++			}
++			if (!one.middle)
++				one.middle = g_gs_device->CreateRenderTarget(size, GSTexture::Format::Color, false);
++			to = one.middle;
++		}
++		else
++			to = g_gs_device->CreateRenderTarget(size, GSTexture::Format::Color, false);
++		if (!to)
++			break;
++		g_gs_device->StretchRect(from, GSVector4(0.0f, 0.0f, 1.0f, 1.0f), to, GSVector4(GSVector4i(0, 0, size.x, size.y)), ShaderConvert::COPY, Filter::Biln);
++		if (temporary)
++			g_gs_device->Recycle(temporary);
++		temporary = to == one.middle ? nullptr : to;
++		from = to;
++	}
++	if (from != now && from->GetWidth() <= 48)
++	{
++		const int w = from->GetWidth(), h = from->GetHeight();
++		if (!one.small || static_cast<int>(one.small->GetWidth()) != w || static_cast<int>(one.small->GetHeight()) != h)
++			one.small = g_gs_device->CreateDownloadTexture(w, h, GSTexture::Format::Color);
++		if (one.small)
++		{
++			const GSVector4i all(0, 0, w, h);
++			one.small->CopyFromTexture(all, from, all, 0, true);
++			one.head = {};
++			one.head.w = static_cast<u16>(w);
++			one.head.h = static_cast<u16>(h);
++			one.head.vsync = vsync;
++			one.head.t = static_cast<float>(t);
++			one.head.index = static_cast<u16>(index);
++			one.head.count = static_cast<u16>(count);
++			one.head.note = GSLastPicture();
++			one.waiting = true;
++		}
++	}
++	if (temporary)
++		g_gs_device->Recycle(temporary);
++	put++;
++
++	// eight pictures later the card is long done with one
++	for (; taken + 8 < put; taken++)
++	{
++		One& c = ring[taken % kRing];
++		if (!c.waiting || !read(*c.small, c.head.w, c.head.h, c.rgb))
++		{
++			c.rgb.clear();
++			before.clear();
++			continue;
++		}
++		if (before.size() != c.rgb.size())
++			before.assign(c.rgb.size(), 0);
++		for (size_t i = 0; i < before.size(); i++)
++			before[i] = static_cast<u8>(c.rgb[i] - before[i]);
++		std::fwrite(&c.head, sizeof(c.head), 1, file);
++		std::fwrite(before.data(), 1, before.size(), file);
++		before = c.rgb;
++		if (taken < 2)
++			continue;
++		One& b = ring[(taken - 1) % kRing];
++		One& a = ring[(taken - 2) % kRing];
++		if (a.rgb.size() != c.rgb.size() || b.rgb.size() != c.rgb.size())
++			continue;
++		// how far the middle one lies out of what is between the two
++		const int w = c.head.w, h = c.head.h;
++		double sum = 0.0;
++		u32 apart = 0, worst = 0;
++		int wx = 0, wy = 0;
++		for (int y = 0; y < h; y++)
++			for (int x = 0; x < w; x++)
++			{
++				u32 most = 0;
++				for (int k = 0; k < 3; k++)
++				{
++					const size_t at = (static_cast<size_t>(y) * w + x) * 3 + k;
++					const int lo = std::min(a.rgb[at], c.rgb[at]), hi = std::max(a.rgb[at], c.rgb[at]), v = b.rgb[at];
++					most = std::max(most, static_cast<u32>(std::max({lo - v, v - hi, 0})));
++				}
++				sum += most;
++				apart += most > 8;
++				if (most > worst)
++					worst = most, wx = x, wy = y;
++			}
++		const double mean = sum / (w * h), share = static_cast<double>(apart) / (w * h);
++		if (mean < 1.2 && share < 0.04)
++			continue;
++		flashes++;
++		if (flashes <= 400)
++			std::fprintf(stderr, "[flash] %llu at vertical blank %llu + %.2f (%u of %u): %.2f on average, %.1f %% of the picture, most %u at %d %% %d %%; lit %x/%x/%x, solid %u+%u/%u+%u/%u+%u, fog %06x/%06x/%06x, tint %.2f/%.2f/%.2f, others %u/%u/%u\n",
++				static_cast<unsigned long long>(flashes), static_cast<unsigned long long>(b.head.vsync), b.head.t, b.head.index, b.head.count, mean, share * 100.0, worst, wx * 100 / w, wy * 100 / h,
++				a.head.note.flags, b.head.note.flags, c.head.note.flags, a.head.note.solid, a.head.note.late, b.head.note.solid, b.head.note.late, c.head.note.solid, c.head.note.late,
++				a.head.note.fog, b.head.note.fog, c.head.note.fog, a.head.note.tint, b.head.note.tint, c.head.note.tint, a.head.note.others, b.head.note.others, c.head.note.others);
++		if (written >= 60 || (last_written && taken - last_written < 40))
++			continue;
++		written++;
++		last_written = taken;
++		for (int k = 0; k < 3; k++)
++		{
++			One& p = ring[(taken - 2 + k) % kRing];
++			if (!p.middle)
++				continue;
++			const int mw = p.middle->GetWidth(), mh = p.middle->GetHeight();
++			std::vector<u8> rgb;
++			const std::unique_ptr<GSDownloadTexture> down = g_gs_device->CreateDownloadTexture(mw, mh, GSTexture::Format::Color);
++			const GSVector4i all(0, 0, mw, mh);
++			if (!down)
++				continue;
++			down->CopyFromTexture(all, p.middle, all, 0, true);
++			if (!read(*down, mw, mh, rgb))
++				continue;
++			if (std::FILE* f = std::fopen((folder + "/flash-pictures.ppm").c_str(), written == 1 && k == 0 ? "wb" : "ab"))
++			{
++				std::fprintf(f, "P6\n# %llu %c\n%d %d\n255\n", static_cast<unsigned long long>(flashes), 'a' + k, mw, mh);
++				std::fwrite(rgb.data(), 1, rgb.size(), f);
++				std::fclose(f);
++			}
++		}
++	}
++	if (put % 512 == 0)
++		std::fflush(file);
++}
++
  void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  {
  	if (dead())
@@ -14966,7 +16021,7 @@ index 375ba70..5cb5802 100644
  	if (Guard::on()) [[unlikely]]
  		data = g_guard.at_the_end(data, static_cast<std::size_t>(qwc) * 16);
  	// PCSX2 reads quadwords with aligned loads; VIF1's DIRECT data can start in the middle of one
-@@ -626,7 +2826,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
+@@ -626,7 +3089,11 @@ void transfer(int path, const std::uint8_t* data, std::uint32_t qwc)
  
  void end_packet(int path)
  {
@@ -14979,7 +16034,7 @@ index 375ba70..5cb5802 100644
  		g_gs_renderer->m_path[kReader[path & 3]].nloop = 0;
  }
  
-@@ -635,6 +2839,7 @@ void gif_reset()
+@@ -635,6 +3102,7 @@ void gif_reset()
  {
  	if (dead())
  		return;
@@ -14987,7 +16042,7 @@ index 375ba70..5cb5802 100644
  	for (GIFPath& path : g_gs_renderer->m_path)
  		path = {};
  }
-@@ -643,6 +2848,7 @@ void reset(bool power_on)
+@@ -643,6 +3111,7 @@ void reset(bool power_on)
  {
  	if (dead())
  		return;
@@ -14995,7 +16050,7 @@ index 375ba70..5cb5802 100644
  	GSreset(power_on);
  	if (power_on)
  		std::memset(g_gs_renderer->m_mem.m_vm8, 0, GSLocalMemory::m_vmsize);
-@@ -652,6 +2858,14 @@ void vsync(const PrivRegs& regs)
+@@ -652,6 +3121,14 @@ void vsync(const PrivRegs& regs)
  {
  	if (dead())
  		return;
@@ -15010,7 +16065,7 @@ index 375ba70..5cb5802 100644
  	// 15 registers, 16 bytes apart from 0x12000000, in the struct's order
  	const std::uint64_t* from = &regs.pmode;
  	for (int i = 0; i < 15; i++)
-@@ -660,6 +2874,20 @@ void vsync(const PrivRegs& regs)
+@@ -660,6 +3137,20 @@ void vsync(const PrivRegs& regs)
  	const std::uint64_t csr = regs.field ? 0 : 0x2000;
  	std::memcpy(g_registers + 0x1000, &csr, 8);
  	count_vsync();
@@ -15031,7 +16086,7 @@ index 375ba70..5cb5802 100644
  	GSvsync(static_cast<u32>(regs.field), true);
  }
  
-@@ -668,6 +2896,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
+@@ -668,6 +3159,7 @@ void read_image(std::uint8_t* data, std::uint32_t qwords)
  	std::memset(data, 0, static_cast<std::size_t>(qwords) * 16);
  	if (dead())
  		return;
@@ -15039,7 +16094,7 @@ index 375ba70..5cb5802 100644
  	GSInitAndReadFIFO(data, qwords);
  	g_reads++;
  }
-@@ -684,6 +2913,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
+@@ -684,6 +3176,7 @@ bool trip_save(std::uint32_t slot, std::uint64_t buf, std::uint64_t pos, std::ui
  {
  	if (dead())
  		return false;
@@ -15047,7 +16102,7 @@ index 375ba70..5cb5802 100644
  	return PS2GSStateAccess::trip_save(*g_gs_renderer, g_trips[slot & 3], GIFRegBITBLTBUF{buf}, GIFRegTRXPOS{pos}, GIFRegTRXREG{reg}, bytes);
  }
  
-@@ -691,6 +2921,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
+@@ -691,6 +3184,7 @@ bool trip_restore(std::uint32_t slot, int path, std::uint32_t qwc)
  {
  	if (dead())
  		return false;
@@ -15055,7 +16110,7 @@ index 375ba70..5cb5802 100644
  	return PS2GSStateAccess::trip_restore(*g_gs_renderer, g_trips[slot & 3], g_gs_renderer->m_path[kReader[path & 3]], qwc);
  }
  
-@@ -698,18 +2929,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
+@@ -698,18 +3192,27 @@ bool trip_read(std::uint32_t slot, std::uint8_t* data, std::uint32_t bytes)
  {
  	if (dead())
  		return false;
@@ -15083,7 +16138,7 @@ index 375ba70..5cb5802 100644
  {
  	if (dead() || !(g_registers[0] & 3)) // both display circuits are off
  		return false;
-@@ -773,8 +3013,9 @@ std::uint32_t set_scale(std::uint32_t scale)
+@@ -773,8 +3276,9 @@ std::uint32_t set_scale(std::uint32_t scale)
  
  void set_widescreen(bool wide)
  {
@@ -15095,7 +16150,7 @@ index 375ba70..5cb5802 100644
  		return;
  	g_plain.AspectRatio = EmuConfig.GS.AspectRatio = GSConfig.AspectRatio = now;
  	EmuConfig.CurrentAspectRatio = now; // the one the present reads
-@@ -785,6 +3026,7 @@ void wait_idle()
+@@ -785,6 +3289,7 @@ void wait_idle()
  {
  	if (dead())
  		return;
@@ -15103,7 +16158,7 @@ index 375ba70..5cb5802 100644
  	g_gs_renderer->Flush(GSState::VSYNC);
  	std::vector<u32> pixels;
  	u32 w = 0, h = 0;
-@@ -895,6 +3137,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
+@@ -895,6 +3400,7 @@ void walk_state(Blob& b, State& s, u8* memory, Extra& x)
  
  void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  {
@@ -15111,7 +16166,7 @@ index 375ba70..5cb5802 100644
  	State s = state;
  	Extra x;
  	// PRMODE's bits count while PRMODECONT.AC is 0; the renderer keeps the mix of both in one register
-@@ -929,6 +3172,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
+@@ -929,6 +3435,7 @@ void load(const State& state, const std::uint8_t* memory, const Extras& extras)
  
  bool save(State& state, std::uint8_t* memory, Extras& extras)
  {
@@ -15119,7 +16174,7 @@ index 375ba70..5cb5802 100644
  	freezeData data = {};
  	if (GSfreeze(FreezeAction::Size, &data) != 0)
  		return false;
-@@ -956,6 +3200,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
+@@ -956,6 +3463,7 @@ bool save(State& state, std::uint8_t* memory, Extras& extras)
  
  void load_paths(const PathState (&paths)[4])
  {
@@ -15127,7 +16182,7 @@ index 375ba70..5cb5802 100644
  	for (int i = 1; i < 4; i++)
  	{
  		GIFPath& to = g_gs_renderer->m_path[kReader[i]];
-@@ -989,8 +3234,31 @@ BackendStats stats()
+@@ -989,8 +3497,31 @@ BackendStats stats()
  	return s;
  }
  
@@ -15159,7 +16214,7 @@ index 375ba70..5cb5802 100644
  	g_guard.tell();
  	GSclose(); // on_closing first
  }
-@@ -1000,7 +3268,7 @@ void close()
+@@ -1000,7 +3531,7 @@ void close()
  const Backend& backend()
  {
  	static const Backend b = {"pcsx2", open, transfer, end_packet, gif_reset, reset, vsync, read_image, trip_save, trip_restore, trip_read, transfer_registers, picture, attach, resize_window,

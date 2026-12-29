@@ -44,10 +44,16 @@ everything on.
 - The flickering seabed and polygons, traced to a rounding bug in the toolkit and reported to its author
 - The loading screen that stayed black
 - Effects that made the whole scene blink whenever something was fired
+- The water's colour and the shadows going off for about a second after a shot. With many lights at once, the message that
+  tells the lighting where the camera is got too long and was thrown away
+- Speckled, flickering shadows on the sub in soft shadow edges
+- The radar changing brightness when looking straight up at the surface
 
 **Tools**
 - A small window that switches each effect on or off while you play
 - A test station that rebuilds the game and replays recorded runs by itself
+- A flash detector inside the game: it compares every picture shown with the ones before and after it, at full speed, and
+  writes down each one that does not fit, with how it was lit
 
 **Being tested now** (in [pull request 7](https://github.com/zmitani17-sbd/sub-rebellion-underwater-unit-recomp/pull/7))
 - Shadows that no longer depend on where you look. The game only draws what the camera sees, so shadows used to come and go as
@@ -56,6 +62,7 @@ everything on.
 - Ray-traced headlight: the sub's light falls on walls and the seabed, and whatever stands in the way casts a shadow (off by
   default)
 - Ray-traced reflections: seen from below, the water's surface mirrors buildings in their true shape (off by default)
+- A switch that keeps the graphics card from slowing itself down between pictures (off by default). See Performance
 - FSR 4 upscaling (off by default). The 3D picture is drawn smaller, and AMD's FSR builds the full size from it, with smooth
   edges. Text and gauges are still drawn at full size, so they stay sharp. Tried on an RX 9070 XT
 
@@ -72,13 +79,19 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, ray-traced shadows, headlight and reflections, 3x, 4 and 2 rays | 159 to 160 |
 | Smooth motion 160, the same plus FSR 4, 3x | 159 to 160, but for one pause of the whole game of about a second |
 | Smooth motion 160, the same with 8 and 4 rays, 3x | 119 to 160, not steady |
-| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality), 5x | 111 to 160, not steady yet |
+| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality), 4x, card kept awake | 158 to 160 over ten minutes of play, but for five stretches of ten seconds at 134 to 143 |
+| The same without keeping the card awake, 4x | 107 to 157 |
+| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality or balanced), 5x, card kept awake | 159 to 160 over a minute of play |
 | Smooth motion 80, everything ray-traced plus FSR 4, 5x | 79 to 80 |
 | Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
 | Smooth motion 60, everything ray-traced plus FSR 4, 8x | 55 to 60, about 30 seconds of play |
 
 In the smooth motion runs a picture takes about 2 to 4 milliseconds to draw; at 160 there are 6.25 to spare. The smooth
 motion rows were measured on 28 December 2026, mostly over about 30 to 60 seconds of play each.
+
+The card slowed itself down. It draws a picture in about 4 of the 6 milliseconds it has, takes a rest, and lowers its clock;
+the next heavy picture then took up to three times as long, at every setting. `PS2_CARD_AWAKE=8` gives it a tiny task beside the
+drawing, so the clock stays up. It uses a little more power, and it is off by default.
 
 ## How it is tested
 
@@ -91,6 +104,9 @@ for button, to check changes.
   of about 33,000 frames, ray tracing) showed none. What remains is camera cuts, menus and things moving past.
 - **Against exact maths.** The ray-traced shadows were compared with a slow, exact calculation on a test frame: 38 of 28,672
   pixels differed.
+- **At full speed.** The game compares every picture it shows with its neighbours while it plays. In a ten-minute run at 160
+  (89,538 pictures) none lost its water colour or its shadows, and 9 differed a little from their neighbours. Before the fix,
+  1,869 of 10,604 pictures in a shorter run had lost both. Slower tests could not see this one.
 - **On the real PC.** Speed is only ever quoted from the PC above.
 - **In play.** The first, a middle and the last mission were played by hand on Windows. Missions 3, 9, 14, 19, 20 and 21 were
   also checked in runs that play by themselves.

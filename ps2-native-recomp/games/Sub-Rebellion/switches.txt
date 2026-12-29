@@ -76,6 +76,10 @@ PS2_RAY_REFLECTIONS=0
 # 1 = drawn at the full size, FSR only smooths the edges. 0 = off. The HUD and menus are always at the full size. Direct3D 12 only. AMD's
 # two libraries belong in pcsx2-gs/bin/resources/ffx. PS2_FSR_SHARPNESS (0 to 100) sharpens it a little.
 PS2_FSR=0
+# Keeps the graphics card's clock up between pictures (8 = on, 0 = off). A card that draws a picture in half the time it has takes a rest
+# and lowers its clock, and is then late with the next heavy picture: 160 dropped to 110 now and then at 4x and 5x. This gives it a tiny
+# task beside the drawing. It uses a little more power, and only while the game runs. Direct3D 12 only.
+PS2_CARD_AWAKE=0
 PS2_SHADOW_MAP_SIZE=2048
 PS2_SHADOW_MAP_RANGE=1600
 # How far past the edges of the screen the game draws, in screen widths and heights (1 = as the game has it, up to 6). What lies off the

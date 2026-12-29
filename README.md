@@ -44,15 +44,27 @@ everything on.
 - The flickering seabed and polygons, traced to a rounding bug in the toolkit and reported to its author
 - The loading screen that stayed black
 - Effects that made the whole scene blink whenever something was fired
+- The water's colour and the shadows going off for about a second after a shot. With many lights at once, the message that
+  tells the lighting where the camera is got too long and was thrown away
+- Speckled, flickering shadows on the sub in soft shadow edges
+- The radar changing brightness when looking straight up at the surface
 
 **Tools**
 - A small window that switches each effect on or off while you play
 - A test station that rebuilds the game and replays recorded runs by itself
+- A flash detector inside the game: it compares every picture shown with the ones before and after it, at full speed, and
+  writes down each one that does not fit, with how it was lit
 
-**Being tested now** (in [pull request 7](https://github.com/zmitani17-sbd/sub-rebellion-underwater-unit-recomp/pull/7))
+**Newest, off by default**
 - Shadows that no longer depend on where you look. The game only draws what the camera sees, so shadows used to come and go as
   you turned. They now come from the game's own map of the level.
 - Ray-traced sun shadows, for graphics cards that can do it (off by default)
+- Ray-traced headlight: the sub's light falls on walls and the seabed, and whatever stands in the way casts a shadow (off by
+  default)
+- Ray-traced reflections: seen from below, the water's surface mirrors buildings in their true shape (off by default)
+- A switch that keeps the graphics card from slowing itself down between pictures (off by default). See Performance
+- FSR 4 upscaling (off by default). The 3D picture is drawn smaller, and AMD's FSR builds the full size from it, with smooth
+  edges. Text and gauges are still drawn at full size, so they stay sharp. Tried on an RX 9070 XT
 
 ## Performance
 
@@ -64,10 +76,23 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, all effects, shadow map, 3x | 158 to 160 pictures a second |
 | Smooth motion 160, all effects, ray-traced shadows, 3x | 158 to 160 pictures a second |
 | Smooth motion 80, all effects, shadow map, 3x | 79 to 80 pictures a second |
+| Smooth motion 160, ray-traced shadows, headlight and reflections, 3x, 4 and 2 rays | 159 to 160 |
+| Smooth motion 160, the same plus FSR 4, 3x | 159 to 160, but for one pause of the whole game of about a second |
+| Smooth motion 160, the same with 8 and 4 rays, 3x | 119 to 160, not steady |
+| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality), 4x, card kept awake | 158 to 160 over ten minutes of play, but for five stretches of ten seconds at 134 to 143 |
+| The same without keeping the card awake, 4x | 107 to 157 |
+| Eight minutes played by hand, everything ray-traced plus FSR 4 (quality), 5x, card not kept awake | 63 to 160 in the first two and a half minutes of the mission, then 160 but for four stretches of ten seconds at 133 to 143 |
+| Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality or balanced), 5x, card kept awake | 159 to 160 over a minute of play |
+| Smooth motion 80, everything ray-traced plus FSR 4, 5x | 79 to 80 |
+| Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
+| Smooth motion 60, everything ray-traced plus FSR 4, 8x | 55 to 60, about 30 seconds of play |
 
-In the smooth motion runs a picture takes about 2 to 4 milliseconds to draw; at 160 there are 6.25 to spare. The three
-smooth motion rows come from pull request 7, on 28 December 2026, over about 30 seconds of play each. Smooth motion above 3x
-has not been measured since its last changes.
+In the smooth motion runs a picture takes about 2 to 4 milliseconds to draw; at 160 there are 6.25 to spare. The smooth
+motion rows were measured on 28 December 2026, mostly over about 30 to 60 seconds of play each.
+
+The card slowed itself down. It draws a picture in about 4 of the 6 milliseconds it has, takes a rest, and lowers its clock;
+the next heavy picture then took up to three times as long, at every setting. `PS2_CARD_AWAKE=8` gives it a tiny task beside the
+drawing, so the clock stays up. It uses a little more power, and it is off by default.
 
 ## How it is tested
 
@@ -75,10 +100,14 @@ Playing by hand finds problems, but it cannot show that they are gone. So runs a
 for button, to check changes.
 
 - **Frame by frame.** The shadows are drawn alone and each frame is compared with the one before, with the camera's own movement
-  taken out. What is left is a shadow that jumped. In 6,800 frames of one recorded run, about 20 jumps came down to 6 places;
-  one was a real fault, since fixed, and the others were the camera or an object moving past.
+  taken out. What is left is a shadow that jumped. Four recorded runs, about 41,000 frames, were checked this way, once with
+  the shadow map and once with ray tracing. That found three real faults, all fixed since. A fifth, longer run (every second
+  of about 33,000 frames, ray tracing) showed none. What remains is camera cuts, menus and things moving past.
 - **Against exact maths.** The ray-traced shadows were compared with a slow, exact calculation on a test frame: 38 of 28,672
   pixels differed.
+- **At full speed.** The game compares every picture it shows with its neighbours while it plays. In a ten-minute run at 160
+  (89,538 pictures) none lost its water colour or its shadows, and 9 differed a little from their neighbours. Before the fix,
+  1,869 of 10,604 pictures in a shorter run had lost both. Slower tests could not see this one.
 - **On the real PC.** Speed is only ever quoted from the PC above.
 - **In play.** The first, a middle and the last mission were played by hand on Windows. Missions 3, 9, 14, 19, 20 and 21 were
   also checked in runs that play by themselves.
@@ -89,9 +118,8 @@ played on.
 ## What comes next
 
 1. Finish the shadow tests and turn steady shadows on for everyone
-2. FSR 4, AMD's sharper upscaling and edge smoothing
-3. Ray-traced lighting: the sub's lamps, torpedoes and explosions lighting the water around them, true reflections, and
-   particles that catch the light
+2. Check the other missions frame by frame, with the ray-traced effects and FSR 4 on
+3. More ray tracing, such as particles that catch the light
 
 These are plans, not promises.
 

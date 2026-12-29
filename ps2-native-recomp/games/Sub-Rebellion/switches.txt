@@ -61,6 +61,25 @@ PS2_LENS=0
 # around the camera it reaches, in the game's units. 0 = the screen-space shadows only (these come and go as the camera turns, so with the
 # map they are left out). The log says now and then how long the map takes ("[shadow map] ... drawn in ... ms; frames waited ...").
 PS2_SHADOW_MAP=0
+# The same shadows by rays through the scene's own triangles instead of the map, so many rays a pixel (4 at 160, 8 for softer edges; 1 = hard). For
+# cards with ray tracing (Direct3D 12 with DXR 1.1, or Vulkan with ray queries); on others the map draws them. Live in the game on Direct3D 12.
+PS2_RAY_SHADOWS=0
+# The sub's headlight by rays, so many a pixel (2 at 160, 4 for less grain; PS2_HEADLIGHTS sets how bright): what stands in the way casts shadows in its
+# light and in its glow in the water. Weapons do not change the light, unless PS2_RAY_BLASTS=1 is added. Needs PS2_SHADOW_MAP or PS2_RAY_SHADOWS on, and a
+# card with ray tracing.
+PS2_RAY_LIGHTS=0
+# The water's surface mirrors the place by rays (1 = on): true shapes, also of what is off the screen. PS2_REFLECTIONS sets how strong. Needs the
+# same as the lamps.
+PS2_RAY_REFLECTIONS=0
+# AMD's FSR (FSR 4 on RX 9000 cards, else FSR 3.1). The 3D picture is drawn smaller than the size you picked and FSR makes it that size:
+# 2 = quality (1.5 times each way, so 5x is drawn at 3.3x), 3 = balanced (1.7), 4 = performance (2), 5 = ultra performance (3).
+# 1 = drawn at the full size, FSR only smooths the edges. 0 = off. The HUD and menus are always at the full size. Direct3D 12 only. AMD's
+# two libraries belong in pcsx2-gs/bin/resources/ffx. PS2_FSR_SHARPNESS (0 to 100) sharpens it a little.
+PS2_FSR=0
+# Keeps the graphics card's clock up between pictures (8 = on, 0 = off). A card that draws a picture in half the time it has takes a rest
+# and lowers its clock, and is then late with the next heavy picture: 160 dropped to 110 now and then at 4x and 5x. This gives it a tiny
+# task beside the drawing. It uses a little more power, and only while the game runs. Direct3D 12 only.
+PS2_CARD_AWAKE=0
 PS2_SHADOW_MAP_SIZE=2048
 PS2_SHADOW_MAP_RANGE=1600
 # How far past the edges of the screen the game draws, in screen widths and heights (1 = as the game has it, up to 6). What lies off the

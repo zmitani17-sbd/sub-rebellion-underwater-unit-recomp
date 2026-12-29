@@ -1,10 +1,11 @@
 # Sub Rebellion on ps2-native-recomp: playable, with enhancements
 
-This folder holds a second, separate port of Sub Rebellion (USA, `SLUS-20548`). It is built with
-[ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, a different
-toolkit from the PS2Recomp work in the rest of this repo. With the changes here the game plays
-from start to finish on Windows. On a Ryzen 7 9800X3D with a Radeon RX 9070 XT, it holds a
-steady 60 fps at 8x internal resolution, 3440x1440 (21:9), on the PCSX2 renderer with Direct3D 12.
+This is the playable version: how to set it up, what every switch does, and how it works underneath. For what the project is
+and how it performs, see the [front page](../README.md).
+
+It is built with [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, plus the changes in
+`toolkit-changes.patch`. New here? Read "Setting it up", then the tables of switches. The long lists after them are technical
+notes.
 
 **No game data is in this folder.** That means no disc, no saves, no code generated from the game's
 executable and no textures. You need your own disc. The HD texture pack is made from your own disc
@@ -16,7 +17,7 @@ with the tools in `texture-pack/`.
 |---|---|
 | `toolkit-changes.patch` | Every change to ps2-native-recomp, against commit `68626bb` |
 | `games/Sub-Rebellion/` | The game's settings: `switches.txt` (the stable set: only the options that have run without trouble; `switches-full.txt` has every effect on, copy it over `switches.txt` to use it), `widescreen.txt` (21:9, draw distance, camera), `ui.txt` (HUD kept 4:3), `scene.txt` (camera, sun and lamps for the lighting) |
-| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
+| `windows/` | `Rebuild Sub Rebellion.cmd` (checks the changes are in place, then rebuilds), `Switch Tester.cmd` (a window that turns the lighting effects on one at a time while the game runs and logs your verdict and the frame times for each; results in `games/Sub-Rebellion/switch-tests`), `Test station.cmd` (started once, it rebuilds the game and replays recorded runs by itself from a list, on copies; P pauses it, Q or closing its window stops it), `Install HD textures.cmd` (unpacks a pack made as below) and `Start.cmd` (the toolkit's launcher with its self-update turned off, since an update puts back the toolkit's own files) |
 | `texture-pack/` | Tools that name and enlarge every texture on the disc |
 | `upstream-report/REPORT.md` | The VU bug report and a summary of the features, written for the toolkit's author |
 
@@ -90,7 +91,12 @@ leave the HUD alone.
 | `PS2_WATER_COLOUR` | Things deeper than you get darker, shallower ones brighter, distant ones toward the water's hue |
 | `PS2_BLOOM` | A soft glow around bright parts |
 | `PS2_CAUSTICS` | The seabed's light ripples fade inside shadows |
-| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; it remembers what it has seen, so a building behind the camera still shades the ground ahead. `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
+| `PS2_RAY_SHADOWS` | The sun's shadows by rays through the scene's own triangles, so many a pixel (4 at 160, 8 for softer edges), in place of the shadow map's (off by default). Direct3D 12 with DXR 1.1 or Vulkan with ray queries; other cards keep the map. What the view has left stays in the scene for the rays, by the same rules as in the map. The Direct3D 12 shader comes compiled (`scripts/rayshadow_dxil.sh` makes it) |
+| `PS2_RAY_LIGHTS` | The headlight's light by rays through the same triangles, so many a pixel (2 at 160, 4 for less grain; off by default). What stands in the way casts shadows, also in the light's glow in the water |
+| `PS2_RAY_BLASTS` | With `PS2_RAY_LIGHTS`: blasts, shots and torpedoes are lamps too (off by default: their light tints the seabed with every shot, which was jarring in play) |
+| `PS2_RAY_REFLECTIONS` | The surface's mirror by rays through the same triangles (off by default): what is mirrored has its true shape and place, on the screen or not. The picture gives the colour where it shows the same point; the rest is shaded with the sun, its shadows and the water's colour. `PS2_REFLECTIONS` sets how strong |
+| `PS2_FSR` | AMD's FSR on the 3D picture (off by default; Direct3D 12): 2 to 5 draw it smaller than the chosen size (1.5, 1.7, 2 or 3 times each way) and FSR makes it full size; 1 draws it at full size and only smooths the edges. The HUD is always drawn at full size. FSR 4 on cards that have it, else FSR 3.1. Each picture is drawn a part of a pixel off, and motion comes from the game's own camera and the sub's matrix. AMD's signed libraries (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`, from the FSR SDK) belong in `pcsx2-gs/bin/resources/ffx`; they are not in this repository |
+| `PS2_SHADOW_MAP` | Shadows from a map of the sun's view. It is built each frame from the triangles the game draws, including those PCSX2 drops for lying just off the picture, put back in the world through the game's own matrices; what stands still in the place is read from the game's own models (`place` in `scene.txt`), so a building's shadow does not hang on whether the camera sees it (`PS2_SHADOW_PLACE=0`: only what is drawn, for comparison). `PS2_SHADOW_MAP_SIZE` (2048 in `switches.txt`: with the sub in a map of its own, 4096 looks the same), `PS2_SHADOW_MAP_RANGE` |
 | `PS2_REFLECTION_FILL` | Where the surface's mirror finds nothing on the screen, it shows the surroundings as the camera saw them before, kept from frame to frame in a picture of every direction |
 | `PS2_CAUSTICS_WORLD` | A moving net of focused sunlight fixed in the world, on the seabed and walls that face the sun, none in shadow |
 | `PS2_GODRAY_DENSITY` | More, thinner light shafts that sway with the waves |
@@ -133,6 +139,20 @@ What keeps the shadows steady:
   sets the unit for tests).
 - Long slivers (over 100 units long and a two-hundredth of that wide) are left out of the map: one of
   them cast a long line of shadow for a frame.
+- The game does not draw faces turned from the camera, so a roof seen from below is not in the picture: a
+  thing that has stood still for eight frames loses its shadow only when the camera sees past its place,
+  not when it is merely not drawn. Moving things are let go at once.
+- What stands still comes from the game's memory, not from the picture (`runtime/src/scene_place.hpp`): the field, the things
+  placed in it and those that can be destroyed, about 120 things and 30,000 triangles in mission 1. Of what the game draws only
+  the rest is taken (subs, enemies, torpedoes); a piece the clipper cut off a cliff counts as the cliff.
+- Light casts no shadow: what is drawn by adding to the picture is left out. The game's own beams from the surface, three that
+  follow the player and leap ahead as it goes, laid shadows the size of a building that came and went in a frame.
+- With the camera above the sea nothing is learned from the picture: the waves are twenty thousand triangles that never lie still.
+- The sea's surface casts no shadow. The game draws it with its depth a little off, by 8.2e-6 times the
+  camera's depth times the distance, so the test for it allows for that.
+- A frame whose scenery does not lie where the map has it (at a cut the camera can be the one of the frame
+  before) is left out of the map.
+- With smooth motion, pictures in between use the last finished map and do not wait for the next one.
 - The shadows are worked out only for the pixels the effects read (a quarter of them at 3x and above),
   then spread into the picture's copy. The log says now and then how long the map takes to draw, how long
   a frame waited for it and how much went to the GPU.
@@ -248,9 +268,13 @@ python makepack.py fromdisc hd-textures soft-names.txt --model mix0.25.onnx --lo
   Direct3D 11 hasn't been run.
 - The guard band was checked by comparing pictures with shadows off: with the band, under 0.5% of
   pixels differ, and the shadow map's heights show no stray triangles.
-- The newest switches (window overhead, headlights, distance blur, torpedo glow, film aspect, the
-  guard band, the 4096 map, soft shadows, map shafts, temporal smoothing and the near map) have only
-  run in automated tests here so far.
+- Recorded runs are replayed with the shadows drawn alone, and every frame is compared with the one before it, the camera's own
+  movement taken out. In 6,800 frames of one run of mission 1, about 20 sudden jumps came down to 6 places: one fault, since
+  fixed, and five that were camera or object motion. Mission 3 was looked at the same way for 400 frames under water, just after a dive.
+- Smooth motion at 80 and 160 with shadows: no flashing in replays of one scene that place pictures by the clock, as the PC does.
+- Speed on the Ryzen 7 9800X3D and RX 9070 XT, everything on, 3x, about 30 seconds each: 158 to 160 pictures a second at 160 with
+  the shadow map and with rays, 79 to 80 at 80.
+- Not checked yet: the other missions frame by frame, smooth motion above 3x since its last changes, and any other graphics card.
 
 ## Licences
 

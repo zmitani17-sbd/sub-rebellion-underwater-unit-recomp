@@ -81,7 +81,7 @@ Measured on one PC: Ryzen 7 9800X3D, Radeon RX 9070 XT, 160 Hz screen, Direct3D 
 | Smooth motion 160, the same with 8 and 4 rays, 3x | 119 to 160, not steady |
 | Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality), 4x, card kept awake | 158 to 160 over ten minutes of play, but for five stretches of ten seconds at 134 to 143 |
 | The same without keeping the card awake, 4x | 107 to 157 |
-| Eight minutes played by hand, everything ray-traced plus FSR 4 (quality), 5x, card not kept awake | 63 to 160 in the first two and a half minutes of the mission, then 160 but for four stretches of ten seconds at 133 to 143 |
+| Eight minutes played by hand with the HD textures, everything ray-traced plus FSR 4 (quality), card not kept awake | 63 to 160 in the first minutes, while the resolution and FSR were being changed; then about five and a half minutes at 4x at 160, but for four stretches of ten seconds at 133 to 143 |
 | Smooth motion 160, everything ray-traced plus FSR 4 upscaling (quality or balanced), 5x, card kept awake | 159 to 160 over a minute of play |
 | Smooth motion 80, everything ray-traced plus FSR 4, 5x | 79 to 80 |
 | Smooth motion 60, everything ray-traced plus FSR 4, 5x | Holds 60 for three minutes of play |
